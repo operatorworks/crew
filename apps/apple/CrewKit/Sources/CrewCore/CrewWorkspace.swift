@@ -10,6 +10,7 @@ import OpenAPIRuntime
     public private(set) var server = ""
     public private(set) var pendingDeviceName: String?
     public private(set) var devices: [Components.Schemas.Device] = []
+    public private(set) var imageModels: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
     public private(set) var models: [Components.Schemas.QualifiedModel] = []
     public private(set) var members: [Components.Schemas.Member] = []
     public private(set) var jobs: [Components.Schemas.Job] = []
@@ -62,62 +63,38 @@ import OpenAPIRuntime
                 secret: @escaping @Sendable () throws -> String = EnrollmentSecret.generate) {
         self.vault = vault; self.directory = directory; self.transport = transport; self.observer = observer; self.hash = hash; self.secret = secret
     }
-    public func sparkConnection() throws -> NativeREST {
+    public func imageConnection() throws -> NativeREST {
         guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
         return rest
     }
-    private struct PendingTurn: Codable {
-        let chat: String
-        let body: Components.Schemas.CreateCodeTurnBody
-        let expires: Date
-    }
-    private var turnSending = false
-    public func sendCodeTurn(chat: String?, version: Int = 0, text: String = "") async throws -> String? {
-        guard !turnSending, let session else { throw CrewFailure.conflict }
-        turnSending = true
-        defer { turnSending = false }
-        let rest = try sparkConnection(), binding = try await session.authorization()
-        let scope = try hash(Data((server + "|" + binding.bearer).utf8))
-        let file = directory.appendingPathComponent("turn-" + scope + ".json")
-        let pending: PendingTurn
-        if FileManager.default.fileExists(atPath: file.path) {
-            pending = try JSONDecoder().decode(PendingTurn.self, from: Data(contentsOf: file))
-            guard pending.expires > Date() else { try FileManager.default.removeItem(at: file); throw CrewFailure.cursorExpired }
-            guard chat == nil || (chat == pending.chat && text == pending.body.text) else { throw CrewFailure.conflict }
-        } else {
-            guard let chat else { return nil }
-            guard !text.isEmpty, text.utf8.count <= 8192 else { throw CrewFailure.invalidInput }
-            pending = .init(chat: chat, body: .init(id: UUID().uuidString.lowercased(), version: version, text: text), expires: Date().addingTimeInterval(86400))
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(pending)
-            #if os(iOS)
-            try data.write(to: file, options: [.atomic, .completeFileProtection])
-            #else
-            try data.write(to: file, options: [.atomic])
-            #endif
-        }
-        try await session.validateBinding(binding)
-        _ = try await rest.codeTurn(chat: pending.chat, body: pending.body)
-        try await session.validateBinding(binding)
-        try FileManager.default.removeItem(at: file)
-        return pending.chat
-    }
-    private struct ImageDraft: Codable {
-        var request: Components.Schemas.GenerateImageBody
-        var images: [Data]
+    public struct ImageDraft: Codable, Sendable {
+        public var pending: Bool?
+        public var request: Components.Schemas.GenerateImageBody
+        public var images: [Data]
         var keys: [String]
         var uploaded: [String]
         let created: Date
     }
-    private var imageSending = false
-    public func submitImage(_ request: Components.Schemas.GenerateImageBody?, images: [Data] = []) async throws {
-        guard !imageSending, let session else { throw CrewFailure.conflict }
-        imageSending = true
-        defer { imageSending = false }
-        let rest = try sparkConnection(), expected = generation
+    private func imageDraftURL(member: String, binding: DeviceAuthorization) throws -> URL {
+        let scope = try hash(Data((server + "|" + member + "|" + binding.bearer).utf8))
+        return directory.appendingPathComponent("image-" + scope + ".json")
+    }
+    public func savedImageDraft(member: String) async throws -> ImageDraft? {
+        guard let session else { throw CrewFailure.unauthenticated }
+        let expected = generation
         let binding = try await session.authorization()
-        let scope = try hash(Data((server + "|" + binding.bearer).utf8))
-        let file = directory.appendingPathComponent("image-" + scope + ".json")
+        guard generation == expected else { throw CancellationError() }
+        let url = try imageDraftURL(member: member, binding: binding)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(ImageDraft.self, from: Data(contentsOf: url))
+    }
+    private var imageSending: Set<String> = []
+    public func submitImage(member: String, _ request: Components.Schemas.GenerateImageBody?, images: [Data] = []) async throws {
+        guard let session, imageSending.insert(member).inserted else { throw CrewFailure.conflict }
+        defer { imageSending.remove(member) }
+        let rest = try imageConnection(), expected = generation
+        let binding = try await session.authorization()
+        let file = try imageDraftURL(member: member, binding: binding)
         func save(_ draft: ImageDraft) throws {
             guard expected == generation else { throw CrewFailure.conflict }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -129,10 +106,10 @@ import OpenAPIRuntime
             #endif
         }
         var draft: ImageDraft
-        if FileManager.default.fileExists(atPath: file.path) {
-            draft = try JSONDecoder().decode(ImageDraft.self, from: Data(contentsOf: file))
+        if let previous = try await savedImageDraft(member: member), previous.pending != false {
+            draft = previous
             guard draft.created.addingTimeInterval(3600) > Date() else {
-                try FileManager.default.removeItem(at: file)
+                draft.pending = false; try save(draft)
                 throw CrewFailure.cursorExpired
             }
             guard request == nil || draft.request.id == request?.id else { throw CrewFailure.conflict }
@@ -153,7 +130,12 @@ import OpenAPIRuntime
         draft.request.inputIds = draft.uploaded
         try save(draft)
         try await session.validateBinding(binding)
-        _ = try await rest.generateImage(draft.request)
+        do {
+            _ = try await rest.generateImage(member: member, draft.request)
+        } catch let failure as CrewFailure where [.capacity, .invalidInput, .notFound, .cursorExpired].contains(failure) {
+            draft.pending = false; try save(draft)
+            throw failure
+        }
         guard expected == generation else { throw CrewFailure.conflict }
         try FileManager.default.removeItem(at: file)
     }
@@ -228,6 +210,11 @@ import OpenAPIRuntime
             devices = fetchedDevices; models = fetchedModels
         } catch { guard generation == expected else { return }; report(error, expected: expected) }
         do {
+            let choices = try await rest.imageModels()
+            guard generation == expected else { return }
+            imageModels = choices
+        } catch { guard generation == expected else { return }; imageModels = [] }
+        do {
             let fetchedMembers = try await rest.members().members, fetchedJobs = try await rest.jobs().jobs
             guard generation == expected else { return }
             members = fetchedMembers; jobs = fetchedJobs
@@ -236,15 +223,21 @@ import OpenAPIRuntime
         guard generation == expected else { return }
         let stored = try? await session?.enrollment()
         guard generation == expected else { return }
-        if stored == nil { clearConnection(); phase = .pairing }
+        if stored == nil { clearPrivateImageDrafts(); clearConnection(); phase = .pairing }
     }
     public func createAgent(name: String, instructions: String, profile: String) async -> CreationSubmission {
-        guard !busy, let journal, let commands, let model = models.first(where: { $0.profileId == profile && $0.readiness == .ready }) else { return .invalid }
+        guard !busy, let journal, let commands else { return .invalid }
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
         var savedID: String?
         do {
-            let entry = try await journal.prepareAgent(requestID: UUID().uuidString.lowercased(), displayName: name, instructions: instructions.isEmpty ? nil : instructions, model: model)
+            let entry: JournalEntry
+            let id = UUID().uuidString.lowercased()
+            if imageModels.contains(where: { $0.profile == profile && $0.state == .ready }) {
+                entry = try await journal.prepareImageMember(requestID: id, displayName: name, profile: profile)
+            } else if let model = models.first(where: { $0.profileId == profile && $0.readiness == .ready }) {
+                entry = try await journal.prepareAgent(requestID: id, displayName: name, instructions: instructions.isEmpty ? nil : instructions, model: model)
+            } else { return .invalid }
             savedID = entry.commandID
             guard case .agent(let member) = try await commands.sendExplicitly(commandID: entry.commandID) else { throw CrewFailure.invalidResponse }
             guard generation == expected else { return .invalid }
@@ -426,7 +419,7 @@ import OpenAPIRuntime
         phase = .setup
         try? await rest?.unregisterPush()
         await flushDrafts(); suspend(); await session?.invalidate()
-        clearConnection(); session = nil; rest = nil; server = ""
+        clearPrivateImageDrafts(); clearConnection(); session = nil; rest = nil; server = ""
     }
     public func flushDrafts() async { for screen in screens.values { await screen.flushDraft() } }
     public func suspend() { for screen in screens.values { screen.suspend() } }
@@ -439,15 +432,21 @@ import OpenAPIRuntime
     private func authenticationLost(expected: Int) {
         guard generation == expected, phase == .connected else { return }
         generation += 1; busy = false
-        clearConnection(); phase = .pairing
+        clearPrivateImageDrafts(); clearConnection(); phase = .pairing
     }
     private func loadRequests() async {
         let expected = generation
         let values = await journal?.allEntries() ?? []
         if generation == expected { requests = values }
     }
+    private func clearPrivateImageDrafts() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "json" && (file.lastPathComponent.hasPrefix("image-") || file.lastPathComponent.hasPrefix("turn-")) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
     private func clearConnection() {
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
-        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; models = []; members = []; jobs = []; requests = []; invitation = nil
+        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; members = []; jobs = []; requests = []; invitation = nil
     }
 }

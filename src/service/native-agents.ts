@@ -1,3 +1,5 @@
+import { appendAudit } from "./audit.ts";
+import { canonicalDigest } from "./canonical-json.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { createMemberSchema, memberSchema, memberPageSchema, listMembersSchema } from "@birbcrew/client/contract";
@@ -12,6 +14,29 @@ export class NativeAgents {
   constructor(store:MemberStore) {this.store=store;}
   async create(db:PoolClient,actor:DeviceActor,input:unknown) {
     const value=createMemberSchema.parse(input);
+    if(value.engine==="image") {
+      if(value.instructions!==undefined || value.instructionPacks!==undefined)throw new NativeApiError(400,"invalid_input");
+      const owner=actor.ownerId, digest=canonicalDigest({ownerId:owner,...value});
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["agent-create:"+owner+":"+value.requestId]);
+      const {rows:[prior]}=await db.query("SELECT member_id,payload_digest FROM birbcrew_ts.agent_creation_receipts WHERE owner_id=$1 AND request_id=$2",[owner,value.requestId]);
+      if(prior && prior.payload_digest!==digest)throw new NativeApiError(409,"command_conflict");
+      let memberId=prior?.member_id;
+      if(!prior) {
+        const open=await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
+        if(!open.rowCount)throw new NativeApiError(409,"maintenance");
+        const model=await db.query(`SELECT FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
+          WHERE m.profile=$1 AND s.configured AND (s.shared OR $2=ANY(s.owner_ids)) AND m.state='ready'
+            AND m.seen_at>=clock_timestamp()-interval '90 seconds' FOR SHARE OF m,s`,[value.profile,owner]);
+        if(!model.rowCount)throw new NativeApiError(409,"selected_model_unavailable");
+        const {rows:[created]}=await db.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+          VALUES($1,$2,'image',$3) RETURNING member_id`,[owner,value.requestId,value.profile]);
+        memberId=created.member_id;
+        if(value.displayName)await db.query("INSERT INTO birbcrew_ts.agent_metadata VALUES($1,$2,$3)",[owner,memberId,value.displayName]);
+        await appendAudit(db,{type:"member.spawned",ownerId:owner,memberId,payload:{spawnRequestId:value.requestId,engine:"image",profile:value.profile}});
+        await db.query("INSERT INTO birbcrew_ts.agent_creation_receipts VALUES($1,$2,$3,$4)",[owner,value.requestId,memberId,digest]);
+      }
+      return memberSchema.parse({memberId,engine:"image",profile:value.profile,displayName:value.displayName});
+    }
     if(value.engine!=="pi")throw new NativeApiError(400,"unsupported_engine");
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["agent-create:"+actor.ownerId+":"+value.requestId]);
     const replay=await db.query("SELECT 1 FROM birbcrew_ts.agent_creation_receipts WHERE owner_id=$1 AND request_id=$2",[actor.ownerId,value.requestId]);
@@ -21,7 +46,7 @@ export class NativeAgents {
       const selected=(await readModelCatalog(db)).models.find(model=>model.profileId===value.profile);
       if(!selected || selected.engine!=="pi" || selected.readiness!=="ready")throw new NativeApiError(409,"selected_model_unavailable");
     }
-    return memberSchema.parse(await this.store.spawnWithin(db,{...value,ownerId:actor.ownerId}));
+    return memberSchema.parse(await this.store.spawnWithin(db,{...value,engine:value.engine,ownerId:actor.ownerId}));
   }
   async list(db:PoolClient,actor:DeviceActor,input:unknown) {
     const {limit=100,after}=listMembersSchema.parse(input),position=after===undefined ? null : z.uuid().parse(after);
@@ -33,10 +58,10 @@ export class NativeAgents {
       FROM birbcrew_ts.members m LEFT JOIN birbcrew_ts.profiles p ON p.engine=m.engine AND p.name=m.profile
       LEFT JOIN birbcrew_ts.agent_metadata a ON a.owner_id=m.owner_id AND a.member_id=m.member_id
       LEFT JOIN birbcrew_ts.member_instructions i ON i.owner_id=m.owner_id AND i.member_id=m.member_id
-      WHERE m.owner_id=$1 AND m.engine='pi' AND ($2::uuid IS NULL OR m.member_id>$2) ORDER BY m.member_id LIMIT $3`,[actor.ownerId,position,limit+1]);
+      WHERE m.owner_id=$1 AND m.engine IN ('pi','image') AND ($2::uuid IS NULL OR m.member_id>$2) ORDER BY m.member_id LIMIT $3`,[actor.ownerId,position,limit+1]);
     const members=rows.slice(0,limit).map(row=>memberSchema.parse({memberId:row.memberId,engine:row.engine,profile:row.profile,
       ...(row.displayName===null ? {} : {displayName:row.displayName}),...(row.instructions===null ? {} : {instructions:row.instructions}),
-      ...(row.packs===null ? {} : {instructionPacks:row.packs}),subagents:memberSubagents("pi",row.consent,row.seal,row.active)}));
+      ...(row.packs===null ? {} : {instructionPacks:row.packs}),...(row.engine==="pi" ? {subagents:memberSubagents("pi",row.consent,row.seal,row.active)} : {})}));
     return memberPageSchema.parse({apiVersion:"1",members,next:rows.length>limit ? members.at(-1)?.memberId ?? null : null});
   }
 }

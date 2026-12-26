@@ -262,7 +262,7 @@ export class RoutineApi {
         if (!same(prior)) throw new MemberStoreError("conflict");
         return routineView(prior);
       }
-      const member = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2", [ownerId, body.memberId]);
+      const member = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2 AND engine<>'image'", [ownerId, body.memberId]);
       if (!member.rowCount) throw new MemberStoreError("not_found");
       const { rows: [inserted] } = await db.query<RoutineRow>(`INSERT INTO birbcrew_ts.routines
           (owner_id,create_request_id,member_id,schedule,prompt,approval_policy,created_at,state,next_window,approval_deadline_seconds)

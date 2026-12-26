@@ -9,8 +9,7 @@ import { readModelCatalog } from "./model-catalog.ts";
 import { JobNotifications } from "./job-notifications.ts";
 import type { MemberStore } from "./store.ts";
 
-import {codeRoute} from "./spark-chats.ts";
-import {uploadImage,imageRoute,content} from "./spark-images.ts";
+import {uploadImage,imageRoute,content} from "./member-images.ts";
 
 const empty = z.strictObject({});
 async function readBody(request: IncomingMessage): Promise<unknown> {
@@ -49,11 +48,11 @@ export function createDeviceGateway(store: MemberStore) {
     const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
-    if((path.startsWith("/v1/image-") || path.startsWith("/v1/code-conversations")) && raw!==path)throw new NativeApiError(404,"not_found");
+    if((path.startsWith("/v1/image-") || path.includes("/images")) && raw!==path)throw new NativeApiError(404,"not_found");
     if(path==="/v1/image-inputs" && request.method==="POST")return json(response,201,await uploadImage(request,auth));
-    const imageContent=/^\/v1\/image-generations\/([0-9a-f-]{36})\/content$/.exec(path);
+    const imageContent=/^\/v1\/members\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})\/content$/.exec(path);
     if(imageContent && request.method==="GET"){
-      const png=await auth.withinSnapshot(request.headers.authorization,(db,actor)=>content(db,actor.ownerId,imageContent[1]));
+      const png=await auth.withinSnapshot(request.headers.authorization,(db,actor)=>content(db,actor.ownerId,imageContent[1],imageContent[2]));
       response.setTimeout(10000,()=>response.destroy());
       response.writeHead(200,{"Content-Type":"image/png","Content-Length":png.length,"Cache-Control":"private, no-store"});
       response.end(png);return;
@@ -69,7 +68,6 @@ export function createDeviceGateway(store: MemberStore) {
     }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
-      const code=await codeRoute(db,actor.ownerId,request.method,path,input);if(code)return code;
       const image=await imageRoute(db,actor.ownerId,request.method,path,input);if(image)return image;
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
       if(path==="/v1/notifications" && request.method==="GET")return {status:200,body:await new JobNotifications().inbox(db,actor,nativeQuery(url,["before","limit"]))};

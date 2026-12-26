@@ -53,7 +53,7 @@ export function opencodePromptRejected(text: string): boolean {
 }
 const ownerId = boundedText(256);
 const uuid = requestIdentitySchema.shape.requestId;
-export const spawnSchema = createMemberSchema.extend({ ownerId });
+export const spawnSchema = createMemberSchema.extend({ ownerId, engine: engineSchema });
 export const conversationKey = conversationIdentitySchema.extend({ ownerId });
 export const openSchema = openConversationSchema.extend({ ownerId });
 export const turnKey = requestIdentitySchema.extend({ ownerId });

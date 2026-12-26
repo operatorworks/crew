@@ -1,5 +1,5 @@
-import { sparkRoutes, codeRoutes } from "./spark.ts";
-export * from "./spark.ts";
+import { imageRoutes } from "./images.ts";
+export * from "./images.ts";
 import { z } from "zod";
 import { utf8Text, jobRoutes } from "./jobs.ts";
 import { deviceRoutes } from "./devices.ts";
@@ -15,6 +15,7 @@ export * from "./publication-recovery.ts";
 
 /** Shared validation source for the portable client and the Crew server. */
 export const engineSchema = z.enum(["pi", "claude", "codex", "cursor", "opencode"]);
+export const memberEngineSchema = z.enum([...engineSchema.options, "image"]);
 export const trustedContextEngineSchema = engineSchema.extract(["pi", "claude", "codex"]);
 /** Configured host routes, with the retired 5.4 family refused at admission. */
 export const codexRouteModelSchema = z.string().min(1).max(256).refine(model =>
@@ -107,7 +108,7 @@ export const approvalDeadlineSeconds = z
 export const createMemberSchema = z.strictObject({
   displayName: utf8Text(200).min(1).optional(),
   requestId: uuid,
-  engine: engineSchema,
+  engine: memberEngineSchema,
   profile: boundedText(128),
   instructions: ownerText(instructionsBytes).optional(),
   instructionPacks: instructionPackIds.optional(),
@@ -471,7 +472,7 @@ export const memberSubagentsSchema = z.strictObject({
 export const memberSchema = z.object({
   displayName: utf8Text(200).min(1).optional(),
   memberId: z.uuid(),
-  engine: engineSchema,
+  engine: memberEngineSchema,
   profile: z.string(),
   requestTextBytes: requestTextBytesSchema.optional().meta({
     description: "Effective immutable request-text byte limit, emitted for text members in listings. Absence means assume 16384.",
@@ -630,7 +631,7 @@ export type Capabilities = z.infer<typeof capabilitiesSchema>;
 export type Health = z.infer<typeof healthSchema>;
 
 export const routes = {
-  ...codeRoutes, ...sparkRoutes, ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
+  ...imageRoutes, ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
   capabilities: {
     method: "GET",
     path: "/v1/capabilities",

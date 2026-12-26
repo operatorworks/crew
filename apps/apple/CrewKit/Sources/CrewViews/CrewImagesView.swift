@@ -4,6 +4,7 @@ import CrewCore
 import CoreTransferable
 import UniformTypeIdentifiers
 import ImageIO
+import Photos
 import PhotosUI
 import SwiftUI
 
@@ -34,9 +35,9 @@ struct CrewImagesView: View {
     let workspace: CrewWorkspace
     @State private var models: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
     @State private var recent: [Components.Schemas.GenerateImageResponse] = []
-    @State private var model = "z-image-turbo"
+    let member: Components.Schemas.Member
     @State private var prompt = ""
-    @State private var size = 512
+    @State private var size = 0
     @State private var steps = ""
     @State private var seed = ""
     @State private var sources: [Source] = []
@@ -49,24 +50,33 @@ struct CrewImagesView: View {
         let data: Data
     }
     private var profile: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload? {
-        models.first { $0.model.rawValue == model }
+        models.first { $0.profile == member.profile }
     }
 
+    @State private var pending = false
+    private var sizes: [CGSize] {
+        if sources.isEmpty { return profile?.actions.generate?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? [] }
+        return profile?.actions.edit?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? []
+    }
+    private var maxInputs: Int { profile?.actions.edit?.inputs?.max ?? 0 }
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Picker("Model", selection: $model) {
-                        ForEach(models, id: \.model) { Text($0.label).tag($0.model.rawValue) }
-                    }
+                    Text(verbatim: profile?.label ?? member.displayName ?? "Image member")
+                    if profile?.state != .ready { Text(verbatim: profile?.reason ?? profile?.state.rawValue ?? "Offline") }
                     TextField("Describe the image", text: $prompt, axis: .vertical)
                     Picker("Size", selection: $size) {
-                        ForEach(profile?.sizes ?? [], id: \.self) { Text("\($0) × \($0)").tag($0) }
+                        ForEach(sizes.indices, id: \.self) { i in Text("\(Int(sizes[i].width)) × \(Int(sizes[i].height))").tag(i) }
                     }
-                    TextField("Steps (optional)", text: $steps).keyboardType(.numberPad)
-                    TextField("Seed (optional)", text: $seed).keyboardType(.numberPad)
+                    if (sources.isEmpty ? profile?.actions.generate?.steps != nil : profile?.actions.edit?.steps != nil) {
+                        LabeledContent("Steps") { TextField("Default", text: $steps).keyboardType(.numberPad) }
+                    }
+                    if (sources.isEmpty ? profile?.actions.generate?.seed != nil : profile?.actions.edit?.seed != nil) {
+                        LabeledContent("Seed") { TextField("Default", text: $seed).keyboardType(.numberPad) }
+                    }
                 }
-                if let profile, profile.maxInputs > 0 {
+                if maxInputs > 0 {
                     Section("Ordered source images") {
                         ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
                             HStack {
@@ -78,42 +88,66 @@ struct CrewImagesView: View {
                         }
                         .onMove { sources.move(fromOffsets: $0, toOffset: $1) }
                         .onDelete { sources.remove(atOffsets: $0) }
-                        if sources.count < profile.maxInputs {
-                            PhotosPicker("Add images", selection: $selection, maxSelectionCount: profile.maxInputs - sources.count,
+                        if sources.count < maxInputs {
+                            PhotosPicker("Add images", selection: $selection, maxSelectionCount: maxInputs - sources.count,
                                          selectionBehavior: .ordered, matching: .images)
                         }
                     }
                 }
                 if let notice { Text(verbatim: notice) }
+                if pending {
+                    Button("Retry saved request") { Task { await recover() } }
+                }
                 Button(sources.isEmpty ? "Generate" : "Edit image") { Task { await submit() } }
-                    .disabled(sending || profile?.ready != true || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Section("Recent images") {
                     ForEach(recent, id: \.id) { item in
                         Button {
                             Task {
-                                do { let data = try await workspace.sparkConnection().imageContent(item); preview = UIImage(data: data) }
+                                do { let data = try await workspace.imageConnection().imageContent(item); preview = UIImage(data: data) }
                                 catch { notice = "Unable to load the image." }
                             }
                         } label: {
                             VStack(alignment: .leading) {
-                                Text(item.model.rawValue)
-                                Text("\(item.status.rawValue) · seed \(item.seed)").font(.caption)
+                                Text(item.evidence == "not_started" ? "Never started" : item.status.rawValue)
+                                Text("\(item.settings.width) × \(item.settings.height)").font(.caption)
                             }
-                        }.disabled(item.status != .succeeded)
+                        }.disabled(item.bytes == nil)
+                        if item.bytes != nil {
+                            Button("Delete picture", role: .destructive) { Task { do {
+                                try await workspace.imageConnection().deleteImage(member: member.memberId, id: item.id)
+                                preview = nil
+                            } catch { notice = "Unable to delete this picture." } } }
+                        } else if item.status == .waiting || item.status == .running {
+                            Button("Cancel render") { Task { do {
+                                try await workspace.imageConnection().cancelImage(member: member.memberId, id: item.id)
+                            } catch { notice = "Unable to confirm cancellation." } } }
+                        }
                     }
                 }
-                if let preview { Image(uiImage: preview).resizable().scaledToFit() }
+                if let preview {
+                    let image = Image(uiImage: preview)
+                    image.resizable().scaledToFit()
+                    ShareLink(item: image, preview: SharePreview("Picture", image: image))
+                    Button("Save to Photos") { Task {
+                        do {
+                            try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest.creationRequestForAsset(from: preview) }
+                            notice = "Saved to Photos."
+                        } catch { notice = "Unable to save to Photos." }
+                    } }
+                }
+                Text("When storage fills, your oldest pictures can be removed. Save pictures you want to keep.")
             }
             .toolbar { EditButton() }
-            .navigationTitle("Images")
-            .onChange(of: model) { _, _ in sources = []; preview = nil; size = profile?.sizes.first ?? 512 }
+            .navigationTitle(member.displayName ?? "Images")
+            .onChange(of: sizes) { _, values in if !values.indices.contains(size) { size = 0 } }
             .task(id: selection) {
                 guard !selection.isEmpty else { return }
                 let items = selection
                 do {
                     for item in items {
                         guard let bytes = try await item.loadTransferable(type: SelectedPhoto.self)?.bytes, bytes.count <= 8*1024*1024,
-                              sources.count < (profile?.maxInputs ?? 0),
+                              sources.count < maxInputs,
                               sources.reduce(bytes.count, { $0 + $1.data.count }) <= 32*1024*1024 else { throw CrewFailure.capacity }
                         try Task.checkCancellation()
                         sources.append(.init(data: bytes))
@@ -122,12 +156,12 @@ struct CrewImagesView: View {
                 selection = []
             }
             .task {
-                do { try await workspace.submitImage(nil) } catch { notice = "Unable to recover the saved image request." }
+                await recover()
                 while !Task.isCancelled {
                     do {
-                        let rest = try workspace.sparkConnection()
+                        let rest = try workspace.imageConnection()
                         models = try await rest.imageModels()
-                        recent = try await rest.imageGenerations()
+                        recent = try await rest.imageGenerations(member: member.memberId)
                     } catch { notice = "Unable to refresh images." }
                     do { try await Task.sleep(for: .seconds(3)) } catch { break }
                 }
@@ -135,18 +169,38 @@ struct CrewImagesView: View {
         }
     }
 
+    private func recover() async {
+        do {
+            guard let draft = try await workspace.savedImageDraft(member: member.memberId) else { pending = false; return }
+            let rest = try workspace.imageConnection()
+            models = try await rest.imageModels()
+            prompt = draft.request.prompt
+            sources = draft.images.map { Source(data: $0) }
+            steps = draft.request.settings.steps.map(String.init) ?? ""
+            seed = draft.request.settings.seed.map(String.init) ?? ""
+            size = sizes.firstIndex { Int($0.width) == draft.request.settings.width && Int($0.height) == draft.request.settings.height } ?? 0
+            pending = draft.pending != false
+            if pending { try await workspace.submitImage(member: member.memberId, nil); pending = false }
+        } catch {
+            pending = (try? await workspace.savedImageDraft(member: member.memberId))?.pending != false
+            notice = "Check history before starting a new picture."
+        }
+    }
+
     private func submit() async {
-        guard !sending, let selected = Components.Schemas.GenerateImageBody.ModelPayload(rawValue: model),
+        guard !sending, sizes.indices.contains(size),
               steps.isEmpty || Int(steps).map({ $0 > 0 }) == true,
               seed.isEmpty || UInt32(seed) != nil else { notice = "Check the steps and seed."; return }
         sending = true
         defer { sending = false }
         do {
-            try await workspace.submitImage(.init(id: UUID().uuidString.lowercased(), model: selected,
-                operation: sources.isEmpty ? .generate : .edit, prompt: prompt, size: Double(size),
-                steps: Int(steps), seed: Int(seed)), images: sources.map(\.data))
+            try await workspace.submitImage(member: member.memberId, .init(id: UUID().uuidString.lowercased(),
+                operation: sources.isEmpty ? .generate : .edit, prompt: prompt, settings: .init(width: Int(sizes[size].width), height: Int(sizes[size].height), steps: Int(steps), seed: Int(seed)), inputIds: []), images: sources.map(\.data))
             notice = "Request accepted."
-        } catch { notice = "Unable to confirm the image request." }
+        } catch {
+            if let saved = try? await workspace.savedImageDraft(member: member.memberId) { pending = saved.pending != false }
+            notice = pending ? "Unable to confirm the image request." : "Review the settings before sending again."
+        }
     }
 }
 #endif

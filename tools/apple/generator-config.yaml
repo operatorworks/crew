@@ -29,10 +29,6 @@ filter:
     - generateImage
     - listImages
     - imageStatus
+    - cancelImage
+    - deleteImage
     - imageContent
-    - createCodeConversation
-    - listCodeConversations
-    - codeConversation
-    - createCodeTurn
-    - codeTurn
-    - cancelCodeTurn

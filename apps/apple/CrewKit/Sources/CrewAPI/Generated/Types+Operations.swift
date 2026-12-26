@@ -11,2011 +11,6 @@ public import struct Foundation.Date
 #endif
 /// API operations, with input and output types, generated from `#/paths` in the OpenAPI document.
 public enum Operations {
-    /// - Remark: HTTP `GET /v1/code-conversations`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)`.
-    public enum ListCodeConversations {
-        public static let id: Swift.String = "listCodeConversations"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListCodeConversations.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListCodeConversations.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.ListCodeConversations.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - headers:
-            public init(headers: Operations.ListCodeConversations.Input.Headers = .init()) {
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.ListCodeConversationsResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.ListCodeConversationsResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.ListCodeConversations.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.ListCodeConversations.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.ListCodeConversations.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.ListCodeConversations.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// - Remark: HTTP `POST /v1/code-conversations`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)`.
-    public enum CreateCodeConversation {
-        public static let id: Swift.String = "createCodeConversation"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateCodeConversation.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateCodeConversation.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.CreateCodeConversation.Input.Headers
-            /// - Remark: Generated from `#/paths/v1/code-conversations/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.CreateCodeConversationBody)
-            }
-            public var body: Operations.CreateCodeConversation.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - headers:
-            ///   - body:
-            public init(
-                headers: Operations.CreateCodeConversation.Input.Headers = .init(),
-                body: Operations.CreateCodeConversation.Input.Body
-            ) {
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Created: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/POST/responses/201/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/POST/responses/201/content/application\/json`.
-                    case json(Components.Schemas.CreateCodeConversationResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.CreateCodeConversationResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.CreateCodeConversation.Output.Created.Body
-                /// Creates a new `Created`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.CreateCodeConversation.Output.Created.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/201`.
-            ///
-            /// HTTP response code: `201 created`.
-            case created(Operations.CreateCodeConversation.Output.Created)
-            /// The associated value of the enum case if `self` is `.created`.
-            ///
-            /// - Throws: An error if `self` is not `.created`.
-            /// - SeeAlso: `.created`.
-            public var created: Operations.CreateCodeConversation.Output.Created {
-                get throws {
-                    switch self {
-                    case let .created(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "created",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)`.
-    public enum CodeConversation {
-        public static let id: Swift.String = "codeConversation"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/GET/path/conversationId`.
-                public var conversationId: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - conversationId:
-                public init(conversationId: Swift.String) {
-                    self.conversationId = conversationId
-                }
-            }
-            public var path: Operations.CodeConversation.Input.Path
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CodeConversation.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CodeConversation.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.CodeConversation.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.CodeConversation.Input.Path,
-                headers: Operations.CodeConversation.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.CodeConversationResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.CodeConversationResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.CodeConversation.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.CodeConversation.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.CodeConversation.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.CodeConversation.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)`.
-    public enum CreateCodeTurn {
-        public static let id: Swift.String = "createCodeTurn"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/path/conversationId`.
-                public var conversationId: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - conversationId:
-                public init(conversationId: Swift.String) {
-                    self.conversationId = conversationId
-                }
-            }
-            public var path: Operations.CreateCodeTurn.Input.Path
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateCodeTurn.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateCodeTurn.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.CreateCodeTurn.Input.Headers
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.CreateCodeTurnBody)
-            }
-            public var body: Operations.CreateCodeTurn.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.CreateCodeTurn.Input.Path,
-                headers: Operations.CreateCodeTurn.Input.Headers = .init(),
-                body: Operations.CreateCodeTurn.Input.Body
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Accepted: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/responses/202/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/POST/responses/202/content/application\/json`.
-                    case json(Components.Schemas.CreateCodeTurnResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.CreateCodeTurnResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.CreateCodeTurn.Output.Accepted.Body
-                /// Creates a new `Accepted`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.CreateCodeTurn.Output.Accepted.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/202`.
-            ///
-            /// HTTP response code: `202 accepted`.
-            case accepted(Operations.CreateCodeTurn.Output.Accepted)
-            /// The associated value of the enum case if `self` is `.accepted`.
-            ///
-            /// - Throws: An error if `self` is not `.accepted`.
-            /// - SeeAlso: `.accepted`.
-            public var accepted: Operations.CreateCodeTurn.Output.Accepted {
-                get throws {
-                    switch self {
-                    case let .accepted(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "accepted",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}/turns/{turnId}`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)`.
-    public enum CodeTurn {
-        public static let id: Swift.String = "codeTurn"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/path/conversationId`.
-                public var conversationId: Swift.String
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/path/turnId`.
-                public var turnId: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - conversationId:
-                ///   - turnId:
-                public init(
-                    conversationId: Swift.String,
-                    turnId: Swift.String
-                ) {
-                    self.conversationId = conversationId
-                    self.turnId = turnId
-                }
-            }
-            public var path: Operations.CodeTurn.Input.Path
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CodeTurn.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CodeTurn.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.CodeTurn.Input.Headers
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            public init(
-                path: Operations.CodeTurn.Input.Path,
-                headers: Operations.CodeTurn.Input.Headers = .init()
-            ) {
-                self.path = path
-                self.headers = headers
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/GET/responses/200/content/application\/json`.
-                    case json(Components.Schemas.CreateCodeTurnResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.CreateCodeTurnResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.CodeTurn.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.CodeTurn.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.CodeTurn.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.CodeTurn.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The service is unavailable.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.Unavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.Unavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
-    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns/{turnId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)`.
-    public enum CancelCodeTurn {
-        public static let id: Swift.String = "cancelCodeTurn"
-        public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/path`.
-            public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/path/conversationId`.
-                public var conversationId: Swift.String
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/path/turnId`.
-                public var turnId: Swift.String
-                /// Creates a new `Path`.
-                ///
-                /// - Parameters:
-                ///   - conversationId:
-                ///   - turnId:
-                public init(
-                    conversationId: Swift.String,
-                    turnId: Swift.String
-                ) {
-                    self.conversationId = conversationId
-                    self.turnId = turnId
-                }
-            }
-            public var path: Operations.CancelCodeTurn.Input.Path
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/header`.
-            public struct Headers: Sendable, Hashable {
-                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelCodeTurn.AcceptableContentType>]
-                /// Creates a new `Headers`.
-                ///
-                /// - Parameters:
-                ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelCodeTurn.AcceptableContentType>] = .defaultValues()) {
-                    self.accept = accept
-                }
-            }
-            public var headers: Operations.CancelCodeTurn.Input.Headers
-            /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/requestBody`.
-            @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.CancelCodeTurnBody)
-            }
-            public var body: Operations.CancelCodeTurn.Input.Body
-            /// Creates a new `Input`.
-            ///
-            /// - Parameters:
-            ///   - path:
-            ///   - headers:
-            ///   - body:
-            public init(
-                path: Operations.CancelCodeTurn.Input.Path,
-                headers: Operations.CancelCodeTurn.Input.Headers = .init(),
-                body: Operations.CancelCodeTurn.Input.Body
-            ) {
-                self.path = path
-                self.headers = headers
-                self.body = body
-            }
-        }
-        @frozen public enum Output: Sendable, Hashable {
-            public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/responses/200/content`.
-                @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/code-conversations/{conversationId}/turns/{turnId}/cancel/POST/responses/200/content/application\/json`.
-                    case json(Components.Schemas.CreateCodeTurnResponse)
-                    /// The associated value of the enum case if `self` is `.json`.
-                    ///
-                    /// - Throws: An error if `self` is not `.json`.
-                    /// - SeeAlso: `.json`.
-                    public var json: Components.Schemas.CreateCodeTurnResponse {
-                        get throws {
-                            switch self {
-                            case let .json(body):
-                                return body
-                            }
-                        }
-                    }
-                }
-                /// Received HTTP response body
-                public var body: Operations.CancelCodeTurn.Output.Ok.Body
-                /// Creates a new `Ok`.
-                ///
-                /// - Parameters:
-                ///   - body: Received HTTP response body
-                public init(body: Operations.CancelCodeTurn.Output.Ok.Body) {
-                    self.body = body
-                }
-            }
-            /// Success
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/200`.
-            ///
-            /// HTTP response code: `200 ok`.
-            case ok(Operations.CancelCodeTurn.Output.Ok)
-            /// The associated value of the enum case if `self` is `.ok`.
-            ///
-            /// - Throws: An error if `self` is not `.ok`.
-            /// - SeeAlso: `.ok`.
-            public var ok: Operations.CancelCodeTurn.Output.Ok {
-                get throws {
-                    switch self {
-                    case let .ok(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "ok",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/400`.
-            ///
-            /// HTTP response code: `400 badRequest`.
-            case badRequest(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.badRequest`.
-            ///
-            /// - Throws: An error if `self` is not `.badRequest`.
-            /// - SeeAlso: `.badRequest`.
-            public var badRequest: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .badRequest(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "badRequest",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/401`.
-            ///
-            /// HTTP response code: `401 unauthorized`.
-            case unauthorized(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.unauthorized`.
-            ///
-            /// - Throws: An error if `self` is not `.unauthorized`.
-            /// - SeeAlso: `.unauthorized`.
-            public var unauthorized: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .unauthorized(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "unauthorized",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/404`.
-            ///
-            /// HTTP response code: `404 notFound`.
-            case notFound(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.notFound`.
-            ///
-            /// - Throws: An error if `self` is not `.notFound`.
-            /// - SeeAlso: `.notFound`.
-            public var notFound: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .notFound(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "notFound",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/405`.
-            ///
-            /// HTTP response code: `405 methodNotAllowed`.
-            case methodNotAllowed(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
-            ///
-            /// - Throws: An error if `self` is not `.methodNotAllowed`.
-            /// - SeeAlso: `.methodNotAllowed`.
-            public var methodNotAllowed: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .methodNotAllowed(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "methodNotAllowed",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/409`.
-            ///
-            /// HTTP response code: `409 conflict`.
-            case conflict(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.conflict`.
-            ///
-            /// - Throws: An error if `self` is not `.conflict`.
-            /// - SeeAlso: `.conflict`.
-            public var conflict: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .conflict(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "conflict",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/413`.
-            ///
-            /// HTTP response code: `413 contentTooLarge`.
-            case contentTooLarge(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.contentTooLarge`.
-            ///
-            /// - Throws: An error if `self` is not `.contentTooLarge`.
-            /// - SeeAlso: `.contentTooLarge`.
-            public var contentTooLarge: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .contentTooLarge(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "contentTooLarge",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Bounded public error code.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/429`.
-            ///
-            /// HTTP response code: `429 tooManyRequests`.
-            case tooManyRequests(Components.Responses._Error)
-            /// The associated value of the enum case if `self` is `.tooManyRequests`.
-            ///
-            /// - Throws: An error if `self` is not `.tooManyRequests`.
-            /// - SeeAlso: `.tooManyRequests`.
-            public var tooManyRequests: Components.Responses._Error {
-                get throws {
-                    switch self {
-                    case let .tooManyRequests(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "tooManyRequests",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/500`.
-            ///
-            /// HTTP response code: `500 internalServerError`.
-            case internalServerError(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.internalServerError`.
-            ///
-            /// - Throws: An error if `self` is not `.internalServerError`.
-            /// - SeeAlso: `.internalServerError`.
-            public var internalServerError: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .internalServerError(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "internalServerError",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
-            ///
-            /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)/responses/503`.
-            ///
-            /// HTTP response code: `503 serviceUnavailable`.
-            case serviceUnavailable(Components.Responses.CommandUnavailable)
-            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
-            ///
-            /// - Throws: An error if `self` is not `.serviceUnavailable`.
-            /// - SeeAlso: `.serviceUnavailable`.
-            public var serviceUnavailable: Components.Responses.CommandUnavailable {
-                get throws {
-                    switch self {
-                    case let .serviceUnavailable(response):
-                        return response
-                    default:
-                        try throwUnexpectedResponseStatus(
-                            expectedStatus: "serviceUnavailable",
-                            response: self
-                        )
-                    }
-                }
-            }
-            /// Undocumented response.
-            ///
-            /// A response with a code that is not documented in the OpenAPI document.
-            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
-        }
-        @frozen public enum AcceptableContentType: AcceptableProtocol {
-            case json
-            case other(Swift.String)
-            public init?(rawValue: Swift.String) {
-                switch rawValue.lowercased() {
-                case "application/json":
-                    self = .json
-                default:
-                    self = .other(rawValue)
-                }
-            }
-            public var rawValue: Swift.String {
-                switch self {
-                case let .other(string):
-                    return string
-                case .json:
-                    return "application/json"
-                }
-            }
-            public static var allCases: [Self] {
-                [
-                    .json
-                ]
-            }
-        }
-    }
     /// - Remark: HTTP `GET /v1/image-models`.
     /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
     public enum ListImageModels {
@@ -2666,12 +661,25 @@ public enum Operations {
             }
         }
     }
-    /// - Remark: HTTP `GET /v1/image-generations`.
-    /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)`.
+    /// - Remark: HTTP `GET /v1/members/{memberId}/images`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)`.
     public enum ListImages {
         public static let id: Swift.String = "listImages"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/image-generations/GET/header`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/path/memberId`.
+                public var memberId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - memberId:
+                public init(memberId: Swift.String) {
+                    self.memberId = memberId
+                }
+            }
+            public var path: Operations.ListImages.Input.Path
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListImages.AcceptableContentType>]
                 /// Creates a new `Headers`.
@@ -2686,16 +694,21 @@ public enum Operations {
             /// Creates a new `Input`.
             ///
             /// - Parameters:
+            ///   - path:
             ///   - headers:
-            public init(headers: Operations.ListImages.Input.Headers = .init()) {
+            public init(
+                path: Operations.ListImages.Input.Path,
+                headers: Operations.ListImages.Input.Headers = .init()
+            ) {
+                self.path = path
                 self.headers = headers
             }
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/GET/responses/200/content`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/image-generations/GET/responses/200/content/application\/json`.
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/responses/200/content/application\/json`.
                     case json(Components.Schemas.ListImagesResponse)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
@@ -2722,7 +735,7 @@ public enum Operations {
             }
             /// Success
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/200`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/200`.
             ///
             /// HTTP response code: `200 ok`.
             case ok(Operations.ListImages.Output.Ok)
@@ -2745,7 +758,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/400`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/400`.
             ///
             /// HTTP response code: `400 badRequest`.
             case badRequest(Components.Responses._Error)
@@ -2768,7 +781,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/401`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/401`.
             ///
             /// HTTP response code: `401 unauthorized`.
             case unauthorized(Components.Responses._Error)
@@ -2791,7 +804,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/404`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/404`.
             ///
             /// HTTP response code: `404 notFound`.
             case notFound(Components.Responses._Error)
@@ -2814,7 +827,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/405`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/405`.
             ///
             /// HTTP response code: `405 methodNotAllowed`.
             case methodNotAllowed(Components.Responses._Error)
@@ -2837,7 +850,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/409`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/409`.
             ///
             /// HTTP response code: `409 conflict`.
             case conflict(Components.Responses._Error)
@@ -2860,7 +873,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/413`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/413`.
             ///
             /// HTTP response code: `413 contentTooLarge`.
             case contentTooLarge(Components.Responses._Error)
@@ -2883,7 +896,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/429`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/429`.
             ///
             /// HTTP response code: `429 tooManyRequests`.
             case tooManyRequests(Components.Responses._Error)
@@ -2906,7 +919,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/500`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/500`.
             ///
             /// HTTP response code: `500 internalServerError`.
             case internalServerError(Components.Responses.Unavailable)
@@ -2929,7 +942,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)/responses/503`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)/responses/503`.
             ///
             /// HTTP response code: `503 serviceUnavailable`.
             case serviceUnavailable(Components.Responses.Unavailable)
@@ -2981,12 +994,25 @@ public enum Operations {
             }
         }
     }
-    /// - Remark: HTTP `POST /v1/image-generations`.
-    /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)`.
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)`.
     public enum GenerateImage {
         public static let id: Swift.String = "generateImage"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/image-generations/POST/header`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/path/memberId`.
+                public var memberId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - memberId:
+                public init(memberId: Swift.String) {
+                    self.memberId = memberId
+                }
+            }
+            public var path: Operations.GenerateImage.Input.Path
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GenerateImage.AcceptableContentType>]
                 /// Creates a new `Headers`.
@@ -2998,30 +1024,33 @@ public enum Operations {
                 }
             }
             public var headers: Operations.GenerateImage.Input.Headers
-            /// - Remark: Generated from `#/paths/v1/image-generations/POST/requestBody`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/POST/requestBody/content/application\/json`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/requestBody/content/application\/json`.
                 case json(Components.Schemas.GenerateImageBody)
             }
             public var body: Operations.GenerateImage.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
+            ///   - path:
             ///   - headers:
             ///   - body:
             public init(
+                path: Operations.GenerateImage.Input.Path,
                 headers: Operations.GenerateImage.Input.Headers = .init(),
                 body: Operations.GenerateImage.Input.Body
             ) {
+                self.path = path
                 self.headers = headers
                 self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Accepted: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/POST/responses/202/content`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/responses/202/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/image-generations/POST/responses/202/content/application\/json`.
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/POST/responses/202/content/application\/json`.
                     case json(Components.Schemas.GenerateImageResponse)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
@@ -3048,7 +1077,7 @@ public enum Operations {
             }
             /// Success
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/202`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/202`.
             ///
             /// HTTP response code: `202 accepted`.
             case accepted(Operations.GenerateImage.Output.Accepted)
@@ -3071,7 +1100,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/400`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/400`.
             ///
             /// HTTP response code: `400 badRequest`.
             case badRequest(Components.Responses._Error)
@@ -3094,7 +1123,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/401`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/401`.
             ///
             /// HTTP response code: `401 unauthorized`.
             case unauthorized(Components.Responses._Error)
@@ -3117,7 +1146,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/404`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/404`.
             ///
             /// HTTP response code: `404 notFound`.
             case notFound(Components.Responses._Error)
@@ -3140,7 +1169,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/405`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/405`.
             ///
             /// HTTP response code: `405 methodNotAllowed`.
             case methodNotAllowed(Components.Responses._Error)
@@ -3163,7 +1192,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/409`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/409`.
             ///
             /// HTTP response code: `409 conflict`.
             case conflict(Components.Responses._Error)
@@ -3186,7 +1215,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/413`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/413`.
             ///
             /// HTTP response code: `413 contentTooLarge`.
             case contentTooLarge(Components.Responses._Error)
@@ -3209,7 +1238,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/429`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/429`.
             ///
             /// HTTP response code: `429 tooManyRequests`.
             case tooManyRequests(Components.Responses._Error)
@@ -3232,7 +1261,7 @@ public enum Operations {
             }
             /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/500`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/500`.
             ///
             /// HTTP response code: `500 internalServerError`.
             case internalServerError(Components.Responses.CommandUnavailable)
@@ -3255,7 +1284,7 @@ public enum Operations {
             }
             /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)/responses/503`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)/responses/503`.
             ///
             /// HTTP response code: `503 serviceUnavailable`.
             case serviceUnavailable(Components.Responses.CommandUnavailable)
@@ -3307,25 +1336,32 @@ public enum Operations {
             }
         }
     }
-    /// - Remark: HTTP `GET /v1/image-generations/{generationId}`.
-    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)`.
+    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)`.
     public enum ImageStatus {
         public static let id: Swift.String = "imageStatus"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/GET/path`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/path`.
             public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/GET/path/generationId`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/path/memberId`.
+                public var memberId: Swift.String
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/path/generationId`.
                 public var generationId: Swift.String
                 /// Creates a new `Path`.
                 ///
                 /// - Parameters:
+                ///   - memberId:
                 ///   - generationId:
-                public init(generationId: Swift.String) {
+                public init(
+                    memberId: Swift.String,
+                    generationId: Swift.String
+                ) {
+                    self.memberId = memberId
                     self.generationId = generationId
                 }
             }
             public var path: Operations.ImageStatus.Input.Path
-            /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/GET/header`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ImageStatus.AcceptableContentType>]
                 /// Creates a new `Headers`.
@@ -3352,9 +1388,9 @@ public enum Operations {
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/GET/responses/200/content`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/GET/responses/200/content/application\/json`.
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/GET/responses/200/content/application\/json`.
                     case json(Components.Schemas.GenerateImageResponse)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
@@ -3381,7 +1417,7 @@ public enum Operations {
             }
             /// Success
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/200`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/200`.
             ///
             /// HTTP response code: `200 ok`.
             case ok(Operations.ImageStatus.Output.Ok)
@@ -3404,7 +1440,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/400`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/400`.
             ///
             /// HTTP response code: `400 badRequest`.
             case badRequest(Components.Responses._Error)
@@ -3427,7 +1463,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/401`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/401`.
             ///
             /// HTTP response code: `401 unauthorized`.
             case unauthorized(Components.Responses._Error)
@@ -3450,7 +1486,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/404`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/404`.
             ///
             /// HTTP response code: `404 notFound`.
             case notFound(Components.Responses._Error)
@@ -3473,7 +1509,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/405`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/405`.
             ///
             /// HTTP response code: `405 methodNotAllowed`.
             case methodNotAllowed(Components.Responses._Error)
@@ -3496,7 +1532,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/409`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/409`.
             ///
             /// HTTP response code: `409 conflict`.
             case conflict(Components.Responses._Error)
@@ -3519,7 +1555,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/413`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/413`.
             ///
             /// HTTP response code: `413 contentTooLarge`.
             case contentTooLarge(Components.Responses._Error)
@@ -3542,7 +1578,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/429`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/429`.
             ///
             /// HTTP response code: `429 tooManyRequests`.
             case tooManyRequests(Components.Responses._Error)
@@ -3565,7 +1601,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/500`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/500`.
             ///
             /// HTTP response code: `500 internalServerError`.
             case internalServerError(Components.Responses.Unavailable)
@@ -3588,7 +1624,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)/responses/503`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)/responses/503`.
             ///
             /// HTTP response code: `503 serviceUnavailable`.
             case serviceUnavailable(Components.Responses.Unavailable)
@@ -3640,25 +1676,32 @@ public enum Operations {
             }
         }
     }
-    /// - Remark: HTTP `GET /v1/image-generations/{generationId}/content`.
-    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)`.
+    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}/content`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)`.
     public enum ImageContent {
         public static let id: Swift.String = "imageContent"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/content/GET/path`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/path`.
             public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/content/GET/path/generationId`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/path/memberId`.
+                public var memberId: Swift.String
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/path/generationId`.
                 public var generationId: Swift.String
                 /// Creates a new `Path`.
                 ///
                 /// - Parameters:
+                ///   - memberId:
                 ///   - generationId:
-                public init(generationId: Swift.String) {
+                public init(
+                    memberId: Swift.String,
+                    generationId: Swift.String
+                ) {
+                    self.memberId = memberId
                     self.generationId = generationId
                 }
             }
             public var path: Operations.ImageContent.Input.Path
-            /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/content/GET/header`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ImageContent.AcceptableContentType>]
                 /// Creates a new `Headers`.
@@ -3685,9 +1728,9 @@ public enum Operations {
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/content/GET/responses/200/content`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/image-generations/{generationId}/content/GET/responses/200/content/image\/png`.
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/GET/responses/200/content/image\/png`.
                     case png(OpenAPIRuntime.HTTPBody)
                     /// The associated value of the enum case if `self` is `.png`.
                     ///
@@ -3714,7 +1757,7 @@ public enum Operations {
             }
             /// Success
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/200`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/200`.
             ///
             /// HTTP response code: `200 ok`.
             case ok(Operations.ImageContent.Output.Ok)
@@ -3737,7 +1780,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/400`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/400`.
             ///
             /// HTTP response code: `400 badRequest`.
             case badRequest(Components.Responses._Error)
@@ -3760,7 +1803,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/401`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/401`.
             ///
             /// HTTP response code: `401 unauthorized`.
             case unauthorized(Components.Responses._Error)
@@ -3783,7 +1826,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/404`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/404`.
             ///
             /// HTTP response code: `404 notFound`.
             case notFound(Components.Responses._Error)
@@ -3806,7 +1849,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/405`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/405`.
             ///
             /// HTTP response code: `405 methodNotAllowed`.
             case methodNotAllowed(Components.Responses._Error)
@@ -3829,7 +1872,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/409`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/409`.
             ///
             /// HTTP response code: `409 conflict`.
             case conflict(Components.Responses._Error)
@@ -3852,7 +1895,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/413`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/413`.
             ///
             /// HTTP response code: `413 contentTooLarge`.
             case contentTooLarge(Components.Responses._Error)
@@ -3875,7 +1918,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/429`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/429`.
             ///
             /// HTTP response code: `429 tooManyRequests`.
             case tooManyRequests(Components.Responses._Error)
@@ -3898,7 +1941,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/500`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/500`.
             ///
             /// HTTP response code: `500 internalServerError`.
             case internalServerError(Components.Responses.Unavailable)
@@ -3921,7 +1964,7 @@ public enum Operations {
             }
             /// The service is unavailable.
             ///
-            /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)/responses/503`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)/responses/503`.
             ///
             /// HTTP response code: `503 serviceUnavailable`.
             case serviceUnavailable(Components.Responses.Unavailable)
@@ -3974,6 +2017,695 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .png,
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `DELETE /v1/members/{memberId}/images/{generationId}/content`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)`.
+    public enum DeleteImage {
+        public static let id: Swift.String = "deleteImage"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/path/memberId`.
+                public var memberId: Swift.String
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/path/generationId`.
+                public var generationId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - memberId:
+                ///   - generationId:
+                public init(
+                    memberId: Swift.String,
+                    generationId: Swift.String
+                ) {
+                    self.memberId = memberId
+                    self.generationId = generationId
+                }
+            }
+            public var path: Operations.DeleteImage.Input.Path
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeleteImage.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DeleteImage.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DeleteImage.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.DeleteImage.Input.Path,
+                headers: Operations.DeleteImage.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/content/DELETE/responses/200/content/application\/json`.
+                    case json(Components.Schemas.GenerateImageResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.GenerateImageResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.DeleteImage.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.DeleteImage.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Success
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.DeleteImage.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.DeleteImage.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/405`.
+            ///
+            /// HTTP response code: `405 methodNotAllowed`.
+            case methodNotAllowed(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
+            ///
+            /// - Throws: An error if `self` is not `.methodNotAllowed`.
+            /// - SeeAlso: `.methodNotAllowed`.
+            public var methodNotAllowed: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .methodNotAllowed(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "methodNotAllowed",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            public var tooManyRequests: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/500`.
+            ///
+            /// HTTP response code: `500 internalServerError`.
+            case internalServerError(Components.Responses.CommandUnavailable)
+            /// The associated value of the enum case if `self` is `.internalServerError`.
+            ///
+            /// - Throws: An error if `self` is not `.internalServerError`.
+            /// - SeeAlso: `.internalServerError`.
+            public var internalServerError: Components.Responses.CommandUnavailable {
+                get throws {
+                    switch self {
+                    case let .internalServerError(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "internalServerError",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Components.Responses.CommandUnavailable)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Components.Responses.CommandUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
+    public enum CancelImage {
+        public static let id: Swift.String = "cancelImage"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path/memberId`.
+                public var memberId: Swift.String
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path/generationId`.
+                public var generationId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - memberId:
+                ///   - generationId:
+                public init(
+                    memberId: Swift.String,
+                    generationId: Swift.String
+                ) {
+                    self.memberId = memberId
+                    self.generationId = generationId
+                }
+            }
+            public var path: Operations.CancelImage.Input.Path
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelImage.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelImage.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CancelImage.Input.Headers
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.CancelImageBody)
+            }
+            public var body: Operations.CancelImage.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CancelImage.Input.Path,
+                headers: Operations.CancelImage.Input.Headers = .init(),
+                body: Operations.CancelImage.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.GenerateImageResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.GenerateImageResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CancelImage.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CancelImage.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Success
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CancelImage.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CancelImage.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/405`.
+            ///
+            /// HTTP response code: `405 methodNotAllowed`.
+            case methodNotAllowed(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
+            ///
+            /// - Throws: An error if `self` is not `.methodNotAllowed`.
+            /// - SeeAlso: `.methodNotAllowed`.
+            public var methodNotAllowed: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .methodNotAllowed(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "methodNotAllowed",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Bounded public error code.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Components.Responses._Error)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            public var tooManyRequests: Components.Responses._Error {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/500`.
+            ///
+            /// HTTP response code: `500 internalServerError`.
+            case internalServerError(Components.Responses.CommandUnavailable)
+            /// The associated value of the enum case if `self` is `.internalServerError`.
+            ///
+            /// - Throws: An error if `self` is not `.internalServerError`.
+            /// - SeeAlso: `.internalServerError`.
+            public var internalServerError: Components.Responses.CommandUnavailable {
+                get throws {
+                    switch self {
+                    case let .internalServerError(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "internalServerError",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
+            ///
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Components.Responses.CommandUnavailable)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Components.Responses.CommandUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
                     .json
                 ]
             }

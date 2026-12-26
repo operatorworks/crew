@@ -81,7 +81,7 @@ export async function packIdsOf(db: Queryable, member: MemberKey): Promise<strin
  * packs, which it received with their text. */
 export async function readInstructions(db: Queryable, ownerId: string, memberId: string) {
   const id = z.uuid().transform(value => value.toLowerCase()).parse(memberId);
-  const owned = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2", [ownerId, id]);
+  const owned = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2 AND engine<>'image'", [ownerId, id]);
   if (!owned.rowCount) throw new MemberStoreError("not_found");
   const { rows: packs } = await db.query<{ packId: string; name: string; text: string; summary: InstructionsSummary }>(
     `SELECT i.pack_id AS "packId", i.name, i.body AS text, ${instructionsSummarySql} AS summary

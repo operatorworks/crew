@@ -18,7 +18,7 @@ import uuid
 worker=Path(__file__).resolve().parents[1]/'worker'
 sys.path.insert(0,str(worker))
 from components import REGISTRY,verify
-from supervisor import memory,space_ok
+from resources import memory,space_ok
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--model',choices=REGISTRY,required=True)
@@ -75,4 +75,13 @@ with open(os.environ['OP_SPARK_GPU_LOCK'],'r+b') as lease:
                     'elapsedSeconds':round(time.monotonic()-started,3),'before':before,'after':memory(),
                     'minimumAvailable':lowest,'bytes':len(binary)}
         (evidence/'cold.json').write_text(json.dumps(projection))
+if model != 'qwen4-code':
+    qualified = root / 'qualified-images'
+    qualified.mkdir(exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode='w', dir=qualified, delete=False) as record:
+        json.dump({'manifest': model_files, 'size': control['size'], 'steps': control['steps'],
+                   'seed': control['seed']}, record)
+        record.flush()
+        os.fsync(record.fileno())
+    os.replace(record.name, qualified / (model+'.json'))
 print(evidence)

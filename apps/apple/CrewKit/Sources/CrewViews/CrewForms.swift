@@ -13,17 +13,22 @@ struct CrewAgentForm: View {
         NavigationStack {
             Form {
                 TextField("Agent name", text: $name).accessibilityIdentifier("agent-name")
-                Text("Pi").foregroundStyle(.secondary)
                 Picker("Model", selection: $profile) {
                     Text("Choose a model").tag("")
                     ForEach(workspace.models.filter { $0.engine == .pi && $0.readiness == .ready }, id: \.profileId) { model in
                         Text(model.modelId == .glm5_3 ? "GLM 5.3" : "GLM 5.3 Flash").tag(model.profileId)
                     }
+                    ForEach(workspace.imageModels, id: \.profile) { model in
+                        Text(verbatim: model.state == .ready ? model.label : model.label + " · " + (model.reason ?? model.state.rawValue))
+                            .tag(model.profile)
+                    }
                 }
                 if workspace.models.allSatisfy({ $0.engine != .pi || $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
-                Section("Instructions") {
+                if workspace.imageModels.isEmpty { Text("No image source available.") }
+                if !profile.hasPrefix("image-") { Section("Instructions") {
                     TextEditor(text: $instructions).frame(minHeight: 150).autocorrectionDisabled().accessibilityIdentifier("agent-instructions")
                     Text("Saved with the agent. Each job keeps the instructions it started with.").font(.caption).foregroundStyle(.secondary)
+                }
                 }
                 if let error = workspace.error { Text(verbatim: error).foregroundStyle(.red) }
             }
@@ -35,7 +40,7 @@ struct CrewAgentForm: View {
                         let result = await workspace.createAgent(name: name, instructions: instructions, profile: profile)
                         if result != .invalid { dismiss() }
                     } }
-                        .disabled(workspace.busy || name.isEmpty || !workspace.models.contains { $0.profileId == profile && $0.engine == .pi && $0.readiness == .ready }).accessibilityIdentifier("confirm-create-agent")
+                        .disabled(workspace.busy || name.isEmpty || (!workspace.models.contains { $0.profileId == profile && $0.engine == .pi && $0.readiness == .ready } && !workspace.imageModels.contains { $0.profile == profile && $0.state == .ready })).accessibilityIdentifier("confirm-create-agent")
                 }
             }
             .task { profile = workspace.models.first(where: { $0.engine == .pi && $0.readiness == .ready })?.profileId ?? "" }

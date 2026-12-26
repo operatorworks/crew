@@ -8,14 +8,12 @@ public struct CrewRootView: View {
     private let preferences: UserDefaults
     @State private var selectedJob: String?
     @State private var selectedAgent: String?
+    @State private var imageMember: Components.Schemas.Member?
     @State private var sheet: Sheet?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
     private enum Sheet: String, Identifiable { case settings, agent, job, notifications
-        #if os(iOS)
-        case images, code
-        #endif
         var id: String { rawValue } }
     public init(workspace: CrewWorkspace, preferences: UserDefaults = .standard) { self.workspace = workspace; self.preferences = preferences }
     public var body: some View {
@@ -24,17 +22,13 @@ public struct CrewRootView: View {
             else { navigation }
         }
         .onChange(of: workspace.phase) { _, value in
-            if value != .connected { sheet = nil; selectedJob = nil; selectedAgent = nil }
+            if value != .connected { sheet = nil; selectedJob = nil; selectedAgent = nil; imageMember = nil }
         }
         .onChange(of: workspace.notificationNavigation) { _, value in
-            if let value { sheet = nil; selectedAgent = nil; selectedJob = value.jobID }
+            if let value { sheet = nil; selectedAgent = nil; imageMember = nil; selectedJob = value.jobID }
         }
         .sheet(item: $sheet) { item in
             switch item {
-            #if os(iOS)
-            case .code: CrewCodeView(workspace: workspace)
-            case .images: CrewImagesView(workspace: workspace)
-            #endif
             case .settings: CrewSettingsView(workspace: workspace, preferences: preferences)
             case .notifications: CrewNotificationsView(workspace: workspace)
             case .agent: CrewAgentForm(workspace: workspace)
@@ -49,6 +43,7 @@ public struct CrewRootView: View {
         if sizeClass == .compact {
             NavigationStack {
                 sidebar
+                    .navigationDestination(item: $imageMember) { member in CrewImagesView(workspace: workspace, member: member).id(member.memberId) }
                     .navigationDestination(item: $selectedJob) { id in CrewJobLoader(workspace: workspace, jobID: id).id(id) }
             }
         } else { split }
@@ -58,17 +53,21 @@ public struct CrewRootView: View {
         NavigationSplitView {
             sidebar.navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
+            #if os(iOS)
+            if let imageMember { CrewImagesView(workspace: workspace, member: imageMember).id(imageMember.memberId) }
+            else { jobDetail }
+            #else
+            jobDetail
+            #endif
+        }
+    }
+    @ViewBuilder private var jobDetail: some View {
             if let selectedJob { CrewJobLoader(workspace: workspace, jobID: selectedJob).id(selectedJob) }
             else { ContentUnavailableView("Select a job", systemImage: "bubble.left.and.bubble.right", description: Text("Your agents keep working when you close a window.")) }
-        }
     }
     private var sidebar: some View {
         List {
             Section {
-                #if os(iOS)
-                Button("Code conversation", systemImage: "chevron.left.forwardslash.chevron.right") { sheet = .code }
-                Button("Images", systemImage: "photo") { sheet = .images }
-                #endif
                 Button("Updates (\(workspace.notificationInbox?.unreadCount ?? 0) unread)", systemImage: "bell") { sheet = .notifications }
                     .accessibilityIdentifier("notification-inbox")
                 if let notice = workspace.notificationNotice { Text(verbatim: notice).font(.caption).foregroundStyle(.secondary) }
@@ -78,7 +77,7 @@ public struct CrewRootView: View {
             Section("Agents") {
                 Button("All agents") { selectedAgent = nil }
                 ForEach(workspace.members, id: \.memberId) { member in
-                    Button { selectedAgent = member.memberId } label: {
+                    Button { selectedAgent = member.memberId; imageMember = member.engine == .image ? member : nil; selectedJob = nil } label: {
                         VStack(alignment: .leading) {
                             Text(verbatim: member.displayName ?? "Agent")
                             Text(member.engine == .pi ? "Pi" : "Unavailable for coding jobs").font(.caption).foregroundStyle(.secondary)
@@ -90,7 +89,7 @@ public struct CrewRootView: View {
             }
             Section("Jobs") {
                 ForEach(workspace.jobs.filter { selectedAgent == nil || $0.memberId == selectedAgent }, id: \.jobId) { job in
-                    Button { selectedJob = job.jobId } label: {
+                    Button { imageMember = nil; selectedJob = job.jobId } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: job.title)
                             Text(JobPresentation.execution(job)).font(.caption).foregroundStyle(.secondary)
