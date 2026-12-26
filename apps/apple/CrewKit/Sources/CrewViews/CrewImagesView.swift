@@ -146,7 +146,8 @@ struct CrewImagesView: View {
                             }
                         } label: {
                             VStack(alignment: .leading) {
-                                Text(item.evidence == "not_started" ? "Never started" : item.status.rawValue)
+                                if item.evidence == "resource_exhausted" { Text("The image backend ran out of memory.") }
+                                else { Text(item.evidence == "not_started" ? "Never started" : item.status.rawValue) }
                                 Text("\(item.settings.width) × \(item.settings.height)").font(.caption)
                             }
                         }.disabled(item.bytes == nil)

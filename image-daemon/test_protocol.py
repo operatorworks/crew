@@ -116,3 +116,17 @@ time.sleep(150)
                         os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+
+    def test_resource_exhaustion_survives_restart_and_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            identity = initialize_identity(root / "identity")
+            journal = Journal(root / "journal", identity, initialize=True)
+            op = str(uuid.uuid4())
+            journal.accept(op, b"fixture", identity)
+            with journal.transaction() as conn:
+                conn.execute("UPDATE operations SET state='resource_exhausted',body=NULL WHERE id=?", (op,))
+            restarted = Journal(root / "journal", identity)
+            receipt = restarted.accept(op, b"fixture", identity)
+            self.assertEqual((receipt["state"], receipt["reason"]), ("failed", "resource_exhausted"))
+            self.assertIsNone(restarted.claim())

@@ -47,7 +47,12 @@ def verify(root, model, entries):
                 info = os.fstat(source.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_size != entry['bytes']:
                     raise ValueError('component size mismatch')
-                if hashlib.file_digest(source, 'sha256').hexdigest() != entry['sha256']:
+                # Verification scans every byte once. Release clean weight pages before
+                # CUDA requests unified memory for its context and model allocations.
+                os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+                actual = hashlib.file_digest(source, 'sha256').hexdigest()
+                os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                if actual != entry['sha256']:
                     raise ValueError('component digest mismatch')
         finally:
             os.close(fd)

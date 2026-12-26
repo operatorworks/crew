@@ -14,6 +14,6 @@ Supply `DATABASE_URL` and `CREW_IMAGE_SOURCES` to `npm run image-dispatcher`. Th
 
 `describe` writes one version-1 JSON catalog to stdout. The fixture executable prints a complete example. A ready entry advertises each supported action independently. An incomplete catalog leaves omitted entries to expire. Never include addresses or credentials.
 
-`run` executes in a fresh private working directory. Read `request.json` for the model ID, action, prompt, resolved settings and ordered local input filenames. Emit one JSON line `{"event":"started"}` after acquiring execution capacity. Exit 75 without emitting this event when busy. Write a bounded PNG to `result.png` and exit zero on success. A backend owns its child and resident-engine cleanup.
+`run` executes in a fresh private working directory. Read `request.json` for the model ID, action, prompt, resolved settings and ordered local input filenames. Emit one JSON line `{"event":"started"}` after acquiring execution capacity. Exit 75 without emitting this event when busy. After emitting the start event, exit 77 for a failed resource allocation. The operation receipt records `resource_exhausted`. Write a bounded PNG to `result.png` and exit zero on success. A backend owns its child and resident-engine cleanup.
 
 Run the CPU-only protocol tests with `python3 -BS -m unittest discover -s image-daemon`.
