@@ -26,14 +26,14 @@ test("the portable client creates qualified Pi agents with exact cross-device re
   const [first,second]=await Promise.all([f.client().createMember(input),f.client(f.second.bearer).createMember(input)]);
   assert.equal(first.memberId,second.memberId);assert.equal(first.displayName,input.displayName);assert.equal(first.profile,input.profile);
   assert.equal((await f.raw("/v1/members","POST",{...input,displayName:"Changed"})).status,409);
-  assert.equal((await f.raw("/v1/members","POST",{...input,requestId:randomUUID(),engine:"codex"})).status,400);
+  assert.equal((await f.raw("/v1/members","POST",{...input,requestId:randomUUID(),engine:"codex"})).status,409);
   assert.equal((await f.raw("/v1/members","POST",{...input,requestId:randomUUID(),ownerId:f.foreign.ownerId})).status,400);
-  await f.store.spawn({ownerId:f.actor.ownerId,requestId:randomUUID(),engine:"codex",profile:"fixture.v1"});
+  const hosted=await f.store.spawn({ownerId:f.actor.ownerId,requestId:randomUUID(),engine:"codex",profile:"fixture.v1"});
   assert.deepEqual(new Set((await f.client().listModels()).models.map(model=>model.profileId)),new Set(f.choices.map(model=>model.profileId)));
   const other=await f.client().createMember({...input,requestId:randomUUID(),profile:f.choices[1].profileId,displayName:"Other model"});
   const page=await f.client().listMembers({limit:1});assert.equal(page.members.length,1);assert.ok(page.next);
-  const rest=await f.client().listMembers({limit:1,after:page.next});assert.equal(rest.members.length,1);assert.equal(rest.next,null);
-  assert.deepEqual(new Set([page.members[0].memberId,rest.members[0].memberId]),new Set([first.memberId,other.memberId]));
+  const rest=await f.client().listMembers({limit:2,after:page.next});assert.equal(rest.members.length,2);assert.equal(rest.next,null);
+  assert.deepEqual(new Set([...page.members,...rest.members].map(member=>member.memberId)),new Set([first.memberId,other.memberId,hosted.memberId]));
   assert.deepEqual((await f.client(f.foreign.bearer).listMembers()).members,[]);
   await f.unavailable();assert.equal((await f.client().createMember(input)).memberId,first.memberId);
   assert.equal((await f.raw("/v1/members","POST",{...input,requestId:randomUUID()})).status,409);

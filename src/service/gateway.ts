@@ -223,7 +223,7 @@ function queryOf(url: URL, names: readonly string[]) {
 export function createGateway(store: MemberStore, members: MemberClient, owners: Record<string, string>,
   { deviceAuthentication = false, clock = () => new Date(), webhookTargets = defaultTargetPolicy, fanout = observerFanout(process.env), fanoutBounds, contentOutput }:
     { deviceAuthentication?: boolean; contentOutput?: ConversationContentOutput; clock?: Clock; webhookTargets?: TargetPolicy; fanout?: boolean; fanoutBounds?: Partial<FanoutBounds> } = {}) {
-  if (deviceAuthentication) return createDeviceGateway(store);
+  if (deviceAuthentication) return createDeviceGateway(store,members);
   const hubs = fanout ? new ObserverHubs(store.pool, fanoutBounds) : undefined;
   const output = contentOutput ?? new ConversationContentOutput(store.pool);
   const integration = new IntegrationApi(store, members);
@@ -559,14 +559,16 @@ async function main() {
     try {
       const store = new MemberStore(pool);
       await store.migrate();
-      const server = createDeviceGateway(store);
+      const temporal = temporalSettings(process.env);
+      const connection = Connection.lazy(await temporalConnectionOptions(temporal));
+      const server = createDeviceGateway(store,new MemberClient(store,new Client({connection,namespace:temporal.namespace})));
       const stop = () => { server.close(); server.closeAllConnections(); };
       process.once("SIGINT",stop); process.once("SIGTERM",stop);
       try {
         server.listen(devices.data.port,"127.0.0.1");
         await once(server,"listening");
         await once(server,"close");await server.stopped();
-      } finally { process.off("SIGINT",stop); process.off("SIGTERM",stop); }
+      } finally { process.off("SIGINT",stop); process.off("SIGTERM",stop); await connection.close(); }
     } finally { await pool.end(); }
     return;
   }

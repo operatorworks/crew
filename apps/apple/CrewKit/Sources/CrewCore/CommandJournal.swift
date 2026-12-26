@@ -166,7 +166,10 @@ public actor CommandJournal {
         return try prepare(commandID: command.commandId, target: .createJob(memberID: ContractValidation.identifier(memberID), jobID: jobID), body: CanonicalCommandJSON.encode(command))
     }
     public func prepareImageMember(requestID: String, displayName: String, profile: String) throws -> JournalEntry {
-        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: .image, profile: profile)
+        try prepareMember(requestID: requestID, displayName: displayName, profile: profile, engine: .image, instructions: nil)
+    }
+    public func prepareMember(requestID: String, displayName: String, profile: String, engine: Components.Schemas.CreateMember.EnginePayload, instructions: String?) throws -> JournalEntry {
+        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: engine, profile: profile, instructions: instructions)
         try ContractValidation.agentCreation(body)
         return try prepare(commandID: requestID, target: .createAgent, body: CanonicalCommandJSON.encode(body))
     }

@@ -116,6 +116,14 @@ The client requires HTTPS; owned loopback fixtures must explicitly enable
 insecure loopback transport. A lost invitation-creation reply cannot recover
 the secret; do not retry that creation automatically.
 
+The agent picker also lists engine/profile pairs registered by the hosted member
+worker. Start that worker against the same database and Temporal namespace as
+the device gateway using the [provider account configuration](member-profiles.md).
+Selecting a hosted agent opens its member conversation. OpenCode and Cursor
+use a fresh conversation for each message. The coding-job picker uses the
+coding worker's qualified Pi profiles. Image members use the image source
+inventory and open their own gallery.
+
 The coding worker refreshes its allowed model catalog at startup and every five
 minutes. For a one-off operator refresh, `node src/service/model-catalog-cli.ts`
 uses `CREW_GO_ACCOUNT`, comma-separated `CREW_GO_MODELS`, and the private

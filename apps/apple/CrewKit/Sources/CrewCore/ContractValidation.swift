@@ -231,7 +231,7 @@ public enum ContractValidation {
     }
     public static func agentCreation(_ value: Components.Schemas.CreateMember) throws {
         try canonicalIdentifier(value.requestId)
-        guard (value.engine == .pi || (value.engine == .image && value.instructions == nil)), value.instructionPacks == nil else { throw CrewFailure.invalidInput }
+        guard ([.pi, .claude, .codex].contains(value.engine) || value.instructions == nil), value.instructionPacks == nil else { throw CrewFailure.invalidInput }
         try text(value.profile, bytes: 128, nonempty: true)
         if let name = value.displayName { try text(name, bytes: 200, nonempty: true) }
         if let instructions = value.instructions {

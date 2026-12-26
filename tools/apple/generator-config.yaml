@@ -20,6 +20,8 @@ filter:
     - unregisterPush
     - notificationInbox
     - markNotificationsRead
+    - hostedTurn
+    - sendHostedTurn
     - listModels
     - createMember
     - listMembers

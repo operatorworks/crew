@@ -52,6 +52,16 @@ public actor NativeREST {
             return device
         }
     }
+    public func hostedTurn(member: String, conversation: String, request: String, text: String? = nil) async throws -> Components.Schemas.SendHostedTurnResponse {
+        let receipt: Components.Schemas.SendHostedTurnResponse = try await perform(mutation: text != nil) { client in
+            if let text {
+                return try await client.sendHostedTurn(path: .init(memberId: member, conversationId: conversation, requestId: request), body: .json(.init(text: text))).accepted.body.json
+            }
+            return try await client.hostedTurn(path: .init(memberId: member, conversationId: conversation, requestId: request)).ok.body.json
+        }
+        guard receipt.conversationId == conversation, receipt.requestId == request else { throw CrewFailure.invalidResponse }
+        return receipt
+    }
     public func imageModels() async throws -> [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] {
         try await perform { client in
             let models = try await client.listImageModels(.init()).ok.body.json.models
@@ -132,12 +142,19 @@ public actor NativeREST {
         return value
     }
     public func models() async throws -> [Components.Schemas.QualifiedModel] {
+        try await modelCatalog().models
+    }
+    public func modelCatalog() async throws -> Components.Schemas.ListModelsResponse {
         try await perform { client in
-            let values = try await client.listModels(.init()).ok.body.json.models
+            let catalog = try await client.listModels(.init()).ok.body.json
+            let values = catalog.models
             guard values.count <= 3, Set(values.map(\.profileId)).count == values.count,
                   Set(values.map(\.modelId)).count == values.count else { throw CrewFailure.invalidResponse }
             for value in values { try ContractValidation.model(value) }
-            return values
+            for registered in catalog.registeredProfiles ?? [] {
+                try ContractValidation.text(registered.profile, bytes: 128, nonempty: true)
+            }
+            return catalog
         }
     }
     public func notifications(before: Int? = nil, limit: Int = 50) async throws -> Components.Schemas.NotificationInbox {
