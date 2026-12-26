@@ -11,9 +11,61 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  persistent-temporal:
+  # A/B runner routing for pushes to main only.
+  # Safety guard: a run reaches a self-hosted pool only when the event is 'push'
+  # AND the ref is exactly refs/heads/main. Every pull_request run, including
+  # pull requests opened from forks, and any pull_request_target run (this
+  # workflow does not trigger on pull_request_target) resolves to the
+  # GitHub-hosted ubuntu-24.04 runner. Keep that condition intact when editing
+  # the routing below: untrusted code must never be scheduled on self-hosted
+  # runners. The self-hosted path uses no repository secrets; the only
+  # credential in scope is the default GITHUB_TOKEN with contents: read.
+  #
+  # Routing on push to main: even run_number -> spark-ci, odd run_number ->
+  # azure-overflow. GitHub expressions have no modulo operator, so parity is
+  # tested on the last digit of run_number.
+  route:
+    name: route (${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && ((endsWith(github.run_number, '0') || endsWith(github.run_number, '2') || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8')) && 'spark' || 'azure') || 'github' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pool: ${{ steps.route.outputs.pool }}
+      runs_on: ${{ steps.route.outputs.runs_on }}
+      arch: ${{ steps.route.outputs.arch }}
+    steps:
+      - name: Choose runner pool
+        id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          pool=github
+          if [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
+            case "$RUN_NUMBER" in
+              *[02468]) pool=spark ;;
+              *) pool=azure ;;
+            esac
+          fi
+          case "$pool" in
+            spark) runs_on='["self-hosted","linux","arm64","spark-ci"]'; arch=arm64 ;;
+            azure) runs_on='["self-hosted","linux","arm64","azure-overflow"]'; arch=arm64 ;;
+            *) pool=github; runs_on='"ubuntu-24.04"'; arch=x64 ;;
+          esac
+          {
+            echo "pool=$pool"
+            echo "runs_on=$runs_on"
+            echo "arch=$arch"
+          } >> "$GITHUB_OUTPUT"
+          echo "Runner pool for this run: $pool ($arch)"
+
+  persistent-temporal:
+    name: persistent-temporal [${{ needs.route.outputs.pool }}]
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runs_on) }}
     timeout-minutes: 20
+    env:
+      DD_TAGS: runner_pool:${{ needs.route.outputs.pool }},arch:${{ needs.route.outputs.arch }},ab_test:vm-deployment
     services:
       postgres:
         image: postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
@@ -50,23 +102,25 @@ jobs:
         run: node --test tests/service/unix-peer.test.ts
       - name: Build and stage the actual release twice with private credential sentinels
         run: python3 tests/proof/vm-install.py --tools "$RUNNER_TEMP/crew-tools" --keep "$RUNNER_TEMP/crew-install-fixture"
+      - name: Check the host-safety guards accept only owned ephemeral CI hosts
+        run: sudo tests/proof/vm-host-guard.sh
       - name: Apply accounts twice only on this owned ephemeral CI host
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-accounts-host.sh
       - name: Prepare and reopen reserved workspace storage only on this owned ephemeral CI host
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3 tests/proof/vm-workspace-filesystem.py
       - name: Start the staged account-owned daemon twice and inspect actual container limits
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-rootless-host.sh
       - name: Qualify a persistent timer across a server restart
         env:
