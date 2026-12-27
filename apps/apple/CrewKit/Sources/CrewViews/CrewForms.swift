@@ -13,7 +13,7 @@ struct CrewAgentForm: View {
         workspace.registeredProfiles.first { $0.engine.rawValue + ":" + $0.profile == profile }
     }
     private var supportsInstructions: Bool {
-        if let registered { return [.pi, .claude, .codex].contains(registered.engine) }
+        if let registered { return ContractValidation.acceptsInstructions(engine: registered.engine.rawValue) }
         return workspace.models.contains { $0.profileId == profile }
     }
     var body: some View {

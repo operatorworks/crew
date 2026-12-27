@@ -229,9 +229,12 @@ public enum ContractValidation {
     public static func model(_ value: Components.Schemas.QualifiedModel) throws {
         try text(value.profileId, bytes: 128, nonempty: true); try digest(value.descriptorDigest)
     }
+    public static func acceptsInstructions(engine: String) -> Bool {
+        ["pi", "claude", "codex"].contains(engine)
+    }
     public static func agentCreation(_ value: Components.Schemas.CreateMember) throws {
         try canonicalIdentifier(value.requestId)
-        guard ([.pi, .claude, .codex].contains(value.engine) || value.instructions == nil), value.instructionPacks == nil else { throw CrewFailure.invalidInput }
+        guard (acceptsInstructions(engine: value.engine.rawValue) || value.instructions == nil), value.instructionPacks == nil else { throw CrewFailure.invalidInput }
         try text(value.profile, bytes: 128, nonempty: true)
         if let name = value.displayName { try text(name, bytes: 200, nonempty: true) }
         if let instructions = value.instructions {

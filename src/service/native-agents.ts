@@ -5,6 +5,8 @@ import type { PoolClient } from "pg";
 import { createMemberSchema, memberSchema, memberPageSchema, listMembersSchema } from "@birbcrew/client/contract";
 import { NativeApiError, type DeviceActor } from "./device-auth.ts";
 import type { MemberStore } from "./store.ts";
+import { isTextEngine } from "./domain.ts";
+import { effectiveRequestTextBytes } from "./text-profile-validation.ts";
 import { readModelCatalog } from "./model-catalog.ts";
 import { instructionsSummarySql } from "./instructions.ts";
 import { memberSubagents } from "./child-target.ts";
@@ -65,7 +67,7 @@ export class NativeAgents {
       LEFT JOIN birbcrew_ts.member_instructions i ON i.owner_id=m.owner_id AND i.member_id=m.member_id
       WHERE m.owner_id=$1 AND ($2::uuid IS NULL OR m.member_id>$2) ORDER BY m.member_id LIMIT $3`,[actor.ownerId,position,limit+1]);
     const members=rows.slice(0,limit).map(row=>memberSchema.parse({memberId:row.memberId,engine:row.engine,profile:row.profile,
-      ...(["cursor","opencode"].includes(row.engine) && row.requestTextBytes ? {requestTextBytes:row.requestTextBytes} : {}),
+      ...(isTextEngine(row.engine) ? {requestTextBytes:effectiveRequestTextBytes(row.requestTextBytes === null ? undefined : {request_text_bytes:row.requestTextBytes})} : {}),
       ...(row.displayName===null ? {} : {displayName:row.displayName}),...(row.instructions===null ? {} : {instructions:row.instructions}),
       ...(row.packs===null ? {} : {instructionPacks:row.packs}),...(row.engine==="pi" ? {subagents:memberSubagents("pi",row.consent,row.seal,row.active)} : {})}));
     return memberPageSchema.parse({apiVersion:"1",members,next:rows.length>limit ? members.at(-1)?.memberId ?? null : null});

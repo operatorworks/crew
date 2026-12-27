@@ -176,9 +176,8 @@ public actor CommandJournal {
     @discardableResult public func prepareAgent(requestID: String, displayName: String, instructions: String?, model: Components.Schemas.QualifiedModel) throws -> JournalEntry {
         try ContractValidation.model(model)
         guard model.readiness == .ready else { throw CrewFailure.unavailable }
-        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: try ContractValidation.identifier(requestID), engine: .pi, profile: model.profileId, instructions: instructions)
-        try ContractValidation.agentCreation(body)
-        return try prepare(commandID: body.requestId, target: .createAgent, body: CanonicalCommandJSON.encode(body))
+        return try prepareMember(requestID: ContractValidation.identifier(requestID), displayName: displayName,
+                                 profile: model.profileId, engine: .pi, instructions: instructions)
     }
     private func prepare(commandID: String, target: JournalTarget, body: Data) throws -> JournalEntry {
         let id = try ContractValidation.identifier(commandID)

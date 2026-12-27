@@ -7,6 +7,7 @@ import type { MemberClient } from "./client.ts";
 import { IntegrationApi } from "./integration-api.ts";
 import { ConversationContentOutput } from "./content-output.ts";
 import { isTextEngine, MemberStoreError, TextAdmissionError } from "./domain.ts";
+import { effectiveRequestTextBytes } from "./text-profile-validation.ts";
 import { modelRoutes } from "@birbcrew/client/contract";
 import { DeviceAuth, NativeApiError } from "./device-auth.ts";
 import { hasProtoKey } from "./canonical-json.ts";
@@ -83,7 +84,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
           JOIN (${phoneProfilesSql}) p ON p.engine=m.engine AND p.name=m.profile
           WHERE m.owner_id=$1 AND m.member_id=$2`,[actor.ownerId,memberId]);
         if (!member) throw new NativeApiError(404,"not_found");
-        if (text !== undefined && Buffer.byteLength(text) > member.request_text_bytes) throw new NativeApiError(400,"invalid_input");
+        if (text !== undefined && Buffer.byteLength(text) > effectiveRequestTextBytes(member)) throw new NativeApiError(400,"invalid_input");
         const key = {ownerId:actor.ownerId,conversationId,requestId};
         if (sending) await hosted.open({ownerId:actor.ownerId,memberId,conversationId},Date.now()+10000);
         else if ((await store.getConversation({ownerId:actor.ownerId,conversationId})).memberId !== memberId) throw new NativeApiError(404,"not_found");
@@ -147,7 +148,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       if(response.headersSent){response.end();return;}
       if (error instanceof NativeApiError && error.status===429) response.setHeader("Retry-After","5");
       if (error instanceof NativeApiError) return json(response,error.status,{error:error.code});
-      if (error instanceof TextAdmissionError) return json(response,400,{error:"invalid_input"});
+      if (error instanceof TextAdmissionError && error.failureType === "prompt_rejected") return json(response,400,{error:"invalid_input"});
       if (error instanceof MemberStoreError) return json(response,error.httpStatus,{error:error.code});
       if (error instanceof z.ZodError) return json(response,400,{error:"invalid_input"});
       return json(response,503,{error:"retry_same_request"});
