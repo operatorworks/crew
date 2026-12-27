@@ -1,0 +1,7 @@
+One material blocker remains: **launch isolation is specified but its packaging mechanism is unresolved.** [02-runtime.md:27](/home/punk1290/op-sessions/crew-zimage/provider-api-keys/wt/.agents/plans/provider-api-keys/02-runtime.md:27) requires SDK children to run under a separate OS identity, while line 31 places the controller alongside the existing container worker. That image runs as UID 10001 with all capabilities dropped and `no-new-privileges`; the current supervisor uses an ordinary same-identity fork.
+
+The plan needs to select a concrete launch topology for containers and VMs: which component can launch the isolated runner, how authenticated IPC and private descriptors cross that boundary, and how cancellation, reaping and native-state permissions work. Name the corresponding packaging changes and require the isolation proof against those packaged configurations. Otherwise an implementer must invent a security-critical deployment design or weaken the promised isolation.
+
+**Closed at the plan level:** revision locking and unknown-outcome reconciliation; verified-account binding with fresh bindings when identity cannot be established; readiness tied to validation, pollers and revision leases; restore invalidation before reopening admissions; and external text/image coexistence. Zero-key startup and dedicated controller packaging are now explicitly covered, subject to the launch-topology blocker above.
+
+All five hashes match the supplied snapshot. These conclusions concern the plan; no implementation or live qualification was performed.
