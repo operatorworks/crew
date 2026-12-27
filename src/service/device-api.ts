@@ -1,12 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { jobObserverInput, observeJob } from "./job-observer.ts";
-import { NativeAgents } from "./native-agents.ts";
+import { NativeAgents, phoneProfilesSql } from "./native-agents.ts";
 import { routeJob, nativeQuery } from "./job-api.ts";
 import { z } from "zod";
 import type { MemberClient } from "./client.ts";
 import { IntegrationApi } from "./integration-api.ts";
 import { ConversationContentOutput } from "./content-output.ts";
-import { isTextEngine, MemberStoreError } from "./domain.ts";
+import { isTextEngine, MemberStoreError, TextAdmissionError } from "./domain.ts";
 import { modelRoutes } from "@birbcrew/client/contract";
 import { DeviceAuth, NativeApiError } from "./device-auth.ts";
 import { hasProtoKey } from "./canonical-json.ts";
@@ -47,7 +47,8 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
 
   // Hold the device authorization lock through hosted admission. Those calls use
   // the member store themselves, so their device locks need a separate pool.
-  const hostedPool = hosted && new Pool({...store.pool.options, password:store.pool.options.password,max:2});
+  const hostedPool = hosted && new Pool({...store.pool.options, password:store.pool.options.password,max:2,connectionTimeoutMillis:2000});
+  hostedPool?.on("error", () => console.error("Hosted authorization database connection failed"));
   const hostedAuth = hostedPool && new DeviceAuth(new MemberStore(hostedPool));
   const integration = hosted && new IntegrationApi(store, hosted);
   const output = new ConversationContentOutput(store.pool);
@@ -78,10 +79,11 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       const sending = request.method === "PUT";
       const text = sending ? modelRoutes.sendHostedTurn.body.parse(input).text : undefined;
       return hostedAuth.within(request.headers.authorization, async (db,actor) => {
-        const {rows:[member]} = await db.query(`SELECT m.engine FROM birbcrew_ts.members m
-          JOIN birbcrew_ts.profiles p ON p.engine=m.engine AND p.name=m.profile
+        const {rows:[member]} = await db.query(`SELECT m.engine,p.request_text_bytes FROM birbcrew_ts.members m
+          JOIN (${phoneProfilesSql}) p ON p.engine=m.engine AND p.name=m.profile
           WHERE m.owner_id=$1 AND m.member_id=$2`,[actor.ownerId,memberId]);
         if (!member) throw new NativeApiError(404,"not_found");
+        if (text !== undefined && Buffer.byteLength(text) > member.request_text_bytes) throw new NativeApiError(400,"invalid_input");
         const key = {ownerId:actor.ownerId,conversationId,requestId};
         if (sending) await hosted.open({ownerId:actor.ownerId,memberId,conversationId},Date.now()+10000);
         else if ((await store.getConversation({ownerId:actor.ownerId,conversationId})).memberId !== memberId) throw new NativeApiError(404,"not_found");
@@ -92,6 +94,11 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
         };
         if (!isTextEngine(member.engine)) { send(); return; }
         const result = await output.enqueue(key,send,shutdown.signal);
+        if (result.kind === "erasing" && !sending) throw new MemberStoreError("content_erasure_pending");
+        if (result.kind === "erased" && !sending) {
+          const erased = await integration.status(key);
+          return json(response,200,{conversationId,requestId,status:erased.status});
+        }
         if (result.kind !== "retained") throw new NativeApiError(410,"conversation_erased");
       });
     }
@@ -121,7 +128,8 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       if(path==="/v1/devices/current/push" && request.method==="DELETE")return {status:200,body:await auth.unregisterPush(db,actor)};
       if (path === "/v1/models" && request.method === "GET") {
         const catalog = await readModelCatalog(db);
-        const { rows: registeredProfiles } = await db.query("SELECT engine, name AS profile FROM birbcrew_ts.profiles ORDER BY engine,name");
+        if (request.headers.prefer !== "include-registered-profiles") return {status:200,body:catalog};
+        const { rows: registeredProfiles } = await db.query(`SELECT engine,name AS profile FROM (${phoneProfilesSql}) p ORDER BY engine,name`);
         return {status:200,body:{...catalog,registeredProfiles}};
       }
       const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
@@ -139,7 +147,8 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       if(response.headersSent){response.end();return;}
       if (error instanceof NativeApiError && error.status===429) response.setHeader("Retry-After","5");
       if (error instanceof NativeApiError) return json(response,error.status,{error:error.code});
-      if (error instanceof MemberStoreError) return json(response,error.code === "not_found" ? 404 : 409,{error:error.code});
+      if (error instanceof TextAdmissionError) return json(response,400,{error:"invalid_input"});
+      if (error instanceof MemberStoreError) return json(response,error.httpStatus,{error:error.code});
       if (error instanceof z.ZodError) return json(response,400,{error:"invalid_input"});
       return json(response,503,{error:"retry_same_request"});
     });

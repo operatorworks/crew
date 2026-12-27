@@ -27,6 +27,9 @@ struct NativeTransport: ClientTransport {
               let path = original.path, path.hasPrefix("/v1/"), !path.hasPrefix("//") else { throw CrewFailure.invalidInput }
         try Task.checkCancellation()
         var request = original
+        if operationID == "listModels", let prefer = HTTPField.Name("Prefer") {
+            request.headerFields[prefer] = "include-registered-profiles"
+        }
         let requestData: Data?
         if let body {
             let encoded: Data

@@ -113,6 +113,16 @@ export class MemberStoreError extends Error {
     | "handed_off" | "handoff_pending" | "handoff_empty" | "handoff_too_large" | "trusted_conversation"
     | "usage_limit" | "usage_limit_closed" | "webhook_limit" | "webhook_deleted" | "pack_limit" | "pack_deleted" | "pack_in_use" | "decision_conflict" | "decision_unverifiable";
 
+  get httpStatus() {
+    switch (this.code) {
+      case "not_found": return 404;
+      case "conversation_erased": return 410;
+      case "content_output_busy":
+      case "content_erasure_pending": return 503;
+      default: return 409;
+    }
+  }
+
   constructor(code: MemberStoreError["code"]) {
     super(code);
     this.name = "MemberStoreError";

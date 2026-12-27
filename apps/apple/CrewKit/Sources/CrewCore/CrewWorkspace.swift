@@ -64,10 +64,50 @@ import OpenAPIRuntime
                 secret: @escaping @Sendable () throws -> String = EnrollmentSecret.generate) {
         self.vault = vault; self.directory = directory; self.transport = transport; self.observer = observer; self.hash = hash; self.secret = secret
     }
+    private func hostedDraftURL(member: String, conversation: String, request: String) async throws -> URL {
+        guard let session else { throw CrewFailure.unauthenticated }
+        let expected = generation
+        let binding = try await session.authorization()
+        guard expected == generation else { throw CrewFailure.conflict }
+        let scope = try hash(Data([server, binding.bearer, member, conversation, request].joined(separator: "|").utf8))
+        return directory.appendingPathComponent("turn-" + scope + ".json")
+    }
+    public func pendingHostedMessage(member: String, conversation: String, request: String) async throws -> String? {
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try JSONDecoder().decode(String.self, from: Data(contentsOf: file))
+    }
+    public func discardHostedMessage(member: String, conversation: String, request: String) async throws {
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
     public func hostedTurn(member: String, conversation: String, request: String, text: String?) async throws -> Components.Schemas.SendHostedTurnResponse {
         guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
         let expected = generation
-        let receipt = try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: text)
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        guard expected == generation else { throw CrewFailure.conflict }
+        if let text {
+            if FileManager.default.fileExists(atPath: file.path) {
+                let previous = try JSONDecoder().decode(String.self, from: Data(contentsOf: file))
+                guard previous.utf8.elementsEqual(text.utf8) else { throw CrewFailure.conflict }
+            } else {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(text)
+                #if os(iOS)
+                try data.write(to: file, options: [.atomic, .completeFileProtection])
+                #else
+                try data.write(to: file, options: [.atomic])
+                #endif
+            }
+        }
+        let receipt: Components.Schemas.SendHostedTurnResponse
+        do {
+            receipt = try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: text)
+        } catch CrewFailure.invalidInput {
+            try? FileManager.default.removeItem(at: file)
+            throw CrewFailure.invalidInput
+        }
+        try? FileManager.default.removeItem(at: file)
         guard expected == generation else { throw CrewFailure.conflict }
         return receipt
     }

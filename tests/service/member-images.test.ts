@@ -172,7 +172,13 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
       await pool.query(`INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume)
         VALUES('shared.v1',$1,decode(repeat('00',32),'hex'),$2)`,[engine,["codex","claude"].includes(engine)?randomUUID():null]);
     }
-    const catalog=await (await call("models")).json();
+    assert.deepEqual(await (await call("models")).json(), {models:[]});
+    await pool.query(`INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,protected_tool)
+      VALUES('approval.v1','pi',decode(repeat('00',32),'hex'),'record_work_item')`);
+    assert.equal((await call("members",{engine:"pi",profile:"approval.v1",requestId:randomUUID()})).status,409);
+    const catalog=await (await fetch(new URL("/v1/models",endpoint), {
+      headers:{authorization:owner.header,prefer:"include-registered-profiles"}
+    })).json();
     assert.deepEqual(catalog.registeredProfiles.map((p:{engine:string})=>p.engine),engines.toSorted());
     for(const engine of engines) {
       const body={engine,profile:"shared.v1",requestId:randomUUID()};
@@ -187,6 +193,9 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
     await pool.query("INSERT INTO birbcrew_ts.profiles(name,engine,account_digest) VALUES('fixture-v1','pi',decode(repeat('00',32),'hex'))");
     const turnPath=new URL("/v1/members/"+agent.member_id+"/conversations/"+fixture.conversationId+"/requests/"+randomUUID(),endpoint);
     const send=()=>fetch(turnPath,{method:"PUT",headers:{authorization:owner.header},body:JSON.stringify({text:"hello"})});
+    const oversized=await fetch(turnPath,{method:"PUT",headers:{authorization:owner.header},body:JSON.stringify({text:"x".repeat(16385)})});
+    assert.equal(oversized.status,400);
+    assert.equal(fixture.counts().effects,0);
     const first=await send();assert.equal(first.status,202);
     const receipt=await first.json();assert.equal(receipt.reply,"original result: hello");
     assert.deepEqual(await (await send()).json(),receipt);

@@ -101,6 +101,8 @@ def run():
         if not headroom() or not space_ok() or (STATE / "admissions-suspended").exists():
             return 75
         descriptor = describe(model)
+        if descriptor.get("reason") == "backend_unavailable":
+            return 75
         if descriptor["state"] != "ready":
             raise ValueError("model unavailable")
         action = descriptor["actions"][request["action"]]

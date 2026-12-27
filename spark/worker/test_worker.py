@@ -43,6 +43,14 @@ class WorkerTests(unittest.TestCase):
             fault = qualified / (model + ".fault")
             fault.touch()
             self.assertEqual(describe(model)["reason"], "backend_unavailable")
+            # A request already admitted before discovery refreshed can wait for cooldown.
+            job = Path(directory)
+            lock = job / "gpu.lock"
+            lock.touch()
+            (job / "request.json").write_text(json.dumps({"model": model, "settings": {}}))
+            with patch.dict(os.environ, {"OP_SPARK_GPU_LOCK": str(lock)}), patch.object(Path, "cwd", return_value=job), \
+                    patch("resources.headroom", return_value=True), patch("resources.space_ok", return_value=True):
+                self.assertEqual(adapter["run"](), 75)
             past = time.time() - 61
             os.utime(fault, (past, past))
             self.assertEqual(describe(model)["reason"], "unqualified")
