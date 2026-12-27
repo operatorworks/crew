@@ -133,13 +133,13 @@ export class IntegrationApi {
       throw error;
     }
   }
-  async submit(input: unknown): Promise<ServerRequestReceipt> {
+  async submit(input: unknown, deadline?: number): Promise<ServerRequestReceipt> {
     const request = memberSubmitEnvelopeSchema.parse(input);
     const conversation = await this.store.getConversation({ ownerId: request.ownerId, conversationId: request.conversationId });
     if (!isTextEngine(conversation.engine)) submitSchema.parse(request);
     // Unlike the legacy ACCEPTED stage, acceptTurn waits for SQL admission.
     // On lost acknowledgement the caller must reconcile, never choose a new UUID.
-    await this.members.accept(request);
+    await this.members.accept(request,deadline);
     return this.commandStatus({ ownerId: request.ownerId, conversationId: request.conversationId, requestId: request.requestId });
   }
 

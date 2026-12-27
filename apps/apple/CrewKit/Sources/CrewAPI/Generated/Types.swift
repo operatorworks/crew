@@ -76,6 +76,12 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /v1/devices/current/push`.
     /// - Remark: Generated from `#/paths//v1/devices/current/push/delete(unregisterPush)`.
     func unregisterPush(_ input: Operations.UnregisterPush.Input) async throws -> Operations.UnregisterPush.Output
+    /// - Remark: HTTP `GET /v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}/get(hostedTurn)`.
+    func hostedTurn(_ input: Operations.HostedTurn.Input) async throws -> Operations.HostedTurn.Output
+    /// - Remark: HTTP `PUT /v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}/put(sendHostedTurn)`.
+    func sendHostedTurn(_ input: Operations.SendHostedTurn.Input) async throws -> Operations.SendHostedTurn.Output
     /// - Remark: HTTP `GET /v1/models`.
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.
     func listModels(_ input: Operations.ListModels.Input) async throws -> Operations.ListModels.Output
@@ -326,6 +332,30 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//v1/devices/current/push/delete(unregisterPush)`.
     public func unregisterPush(headers: Operations.UnregisterPush.Input.Headers = .init()) async throws -> Operations.UnregisterPush.Output {
         try await unregisterPush(Operations.UnregisterPush.Input(headers: headers))
+    }
+    /// - Remark: HTTP `GET /v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}/get(hostedTurn)`.
+    public func hostedTurn(
+        path: Operations.HostedTurn.Input.Path,
+        headers: Operations.HostedTurn.Input.Headers = .init()
+    ) async throws -> Operations.HostedTurn.Output {
+        try await hostedTurn(Operations.HostedTurn.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `PUT /v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}/put(sendHostedTurn)`.
+    public func sendHostedTurn(
+        path: Operations.SendHostedTurn.Input.Path,
+        headers: Operations.SendHostedTurn.Input.Headers = .init(),
+        body: Operations.SendHostedTurn.Input.Body
+    ) async throws -> Operations.SendHostedTurn.Output {
+        try await sendHostedTurn(Operations.SendHostedTurn.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
     }
     /// - Remark: HTTP `GET /v1/models`.
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.

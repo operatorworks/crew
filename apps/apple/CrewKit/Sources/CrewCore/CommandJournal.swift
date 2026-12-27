@@ -166,16 +166,18 @@ public actor CommandJournal {
         return try prepare(commandID: command.commandId, target: .createJob(memberID: ContractValidation.identifier(memberID), jobID: jobID), body: CanonicalCommandJSON.encode(command))
     }
     public func prepareImageMember(requestID: String, displayName: String, profile: String) throws -> JournalEntry {
-        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: .image, profile: profile)
+        try prepareMember(requestID: requestID, displayName: displayName, profile: profile, engine: .image, instructions: nil)
+    }
+    public func prepareMember(requestID: String, displayName: String, profile: String, engine: Components.Schemas.CreateMember.EnginePayload, instructions: String?) throws -> JournalEntry {
+        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: engine, profile: profile, instructions: instructions)
         try ContractValidation.agentCreation(body)
         return try prepare(commandID: requestID, target: .createAgent, body: CanonicalCommandJSON.encode(body))
     }
     @discardableResult public func prepareAgent(requestID: String, displayName: String, instructions: String?, model: Components.Schemas.QualifiedModel) throws -> JournalEntry {
         try ContractValidation.model(model)
         guard model.readiness == .ready else { throw CrewFailure.unavailable }
-        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: try ContractValidation.identifier(requestID), engine: .pi, profile: model.profileId, instructions: instructions)
-        try ContractValidation.agentCreation(body)
-        return try prepare(commandID: body.requestId, target: .createAgent, body: CanonicalCommandJSON.encode(body))
+        return try prepareMember(requestID: ContractValidation.identifier(requestID), displayName: displayName,
+                                 profile: model.profileId, engine: .pi, instructions: instructions)
     }
     private func prepare(commandID: String, target: JournalTarget, body: Data) throws -> JournalEntry {
         let id = try ContractValidation.identifier(commandID)

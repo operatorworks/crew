@@ -10,6 +10,7 @@ import {canonical} from "./canonical-json.ts";
 const reply=z.object({
   installation:z.uuid(),generation:z.number().int().positive(),id:z.uuid(),
   state:z.enum(["unknown","accepted","launching","running","failed","not_started","cancelled","indeterminate","succeeded"]),
+  reason:z.literal("resource_exhausted").optional(),
   digest:z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 const table="birbcrew_ts.image_operations";
@@ -129,7 +130,7 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     const content=await sanitize(png,"image/png",op.settings);
     return settle("succeeded","result_verified",content);
   }else if(["failed","indeterminate","cancelled","not_started"].includes(status.state)){
-    return settle(status.state==="not_started"?"failed":status.state,status.state);
+    return settle(status.state==="not_started"?"failed":status.state,status.state==="failed" ? status.reason ?? status.state : status.state);
   }else if(op.cancel_requested){
     await send(source,"POST",path+"/cancel",{...headers,"Operation-Digest":op.execution_digest});
   }else if(status.state==="running"){

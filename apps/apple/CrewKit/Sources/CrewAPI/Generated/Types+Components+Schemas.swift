@@ -9163,19 +9163,171 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/sendHostedTurn_body`.
+        public struct SendHostedTurnBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_body/text`.
+            public var text: Swift.String
+            /// Creates a new `SendHostedTurnBody`.
+            ///
+            /// - Parameters:
+            ///   - text:
+            public init(text: Swift.String) {
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case text
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.text = try container.decode(
+                    Swift.String.self,
+                    forKey: .text
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "text"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response`.
+        public struct SendHostedTurnResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response/conversationId`.
+            public var conversationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case accepted = "accepted"
+                case running = "running"
+                case waiting = "waiting"
+                case completed = "completed"
+                case failed = "failed"
+                case uncertain = "uncertain"
+                case cancelled = "cancelled"
+                case cancellationRequested = "cancellation_requested"
+            }
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response/status`.
+            public var status: Components.Schemas.SendHostedTurnResponse.StatusPayload
+            /// - Remark: Generated from `#/components/schemas/sendHostedTurn_response/reply`.
+            public var reply: Swift.String?
+            /// Creates a new `SendHostedTurnResponse`.
+            ///
+            /// - Parameters:
+            ///   - conversationId:
+            ///   - requestId:
+            ///   - status:
+            ///   - reply:
+            public init(
+                conversationId: Swift.String,
+                requestId: Swift.String,
+                status: Components.Schemas.SendHostedTurnResponse.StatusPayload,
+                reply: Swift.String? = nil
+            ) {
+                self.conversationId = conversationId
+                self.requestId = requestId
+                self.status = status
+                self.reply = reply
+            }
+            public enum CodingKeys: String, CodingKey {
+                case conversationId
+                case requestId
+                case status
+                case reply
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.conversationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .conversationId
+                )
+                self.requestId = try container.decode(
+                    Swift.String.self,
+                    forKey: .requestId
+                )
+                self.status = try container.decode(
+                    Components.Schemas.SendHostedTurnResponse.StatusPayload.self,
+                    forKey: .status
+                )
+                self.reply = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .reply
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "conversationId",
+                    "requestId",
+                    "status",
+                    "reply"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/listModels_response`.
         public struct ListModelsResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/listModels_response/models`.
             public var models: [Components.Schemas.QualifiedModel]
+            /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload`.
+            public struct RegisteredProfilesPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/engine`.
+                @frozen public enum EnginePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case pi = "pi"
+                    case claude = "claude"
+                    case codex = "codex"
+                    case cursor = "cursor"
+                    case opencode = "opencode"
+                }
+                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/engine`.
+                public var engine: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload
+                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/profile`.
+                public var profile: Swift.String
+                /// Creates a new `RegisteredProfilesPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - engine:
+                ///   - profile:
+                public init(
+                    engine: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload,
+                    profile: Swift.String
+                ) {
+                    self.engine = engine
+                    self.profile = profile
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case engine
+                    case profile
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.engine = try container.decode(
+                        Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload.self,
+                        forKey: .engine
+                    )
+                    self.profile = try container.decode(
+                        Swift.String.self,
+                        forKey: .profile
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "engine",
+                        "profile"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/listModels_response/registeredProfiles`.
+            public typealias RegisteredProfilesPayload = [Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/listModels_response/registeredProfiles`.
+            public var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload?
             /// Creates a new `ListModelsResponse`.
             ///
             /// - Parameters:
             ///   - models:
-            public init(models: [Components.Schemas.QualifiedModel]) {
+            ///   - registeredProfiles:
+            public init(
+                models: [Components.Schemas.QualifiedModel],
+                registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload? = nil
+            ) {
                 self.models = models
+                self.registeredProfiles = registeredProfiles
             }
             public enum CodingKeys: String, CodingKey {
                 case models
+                case registeredProfiles
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -9183,8 +9335,13 @@ extension Components {
                     [Components.Schemas.QualifiedModel].self,
                     forKey: .models
                 )
+                self.registeredProfiles = try container.decodeIfPresent(
+                    Components.Schemas.ListModelsResponse.RegisteredProfilesPayload.self,
+                    forKey: .registeredProfiles
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "models"
+                    "models",
+                    "registeredProfiles"
                 ])
             }
         }

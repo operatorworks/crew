@@ -608,3 +608,29 @@ private actor StorageGate {
         await #expect(throws: expected) { try await rest.generateImage(member: member, body) }
     }
 }
+
+@Test func hostedConversationUsesTheSelectedEngineAndReconcilesWithARead() async throws {
+    let fixture = try NativeFixtures.load()
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let credentials = try session(TestVault(try active(fixture)))
+    let journal = try CommandJournal(directory: directory, endpoint: await credentials.endpoint, deviceID: fixture.id("device"), digest: { _ in String(repeating: "a", count: 64) })
+    let request = UUID().uuidString.lowercased(), conversation = UUID().uuidString.lowercased()
+    let member = try fixture.id("member")
+    let entry = try await journal.prepareMember(requestID: request, displayName: "Writer", profile: "hosted.v1", engine: .claude, instructions: nil)
+    let create = try CrewJSON.decoder().decode(Components.Schemas.CreateMember.self, from: entry.exactBody)
+    #expect(create.engine == .claude)
+    let response = try JSONSerialization.data(withJSONObject: ["conversationId":conversation,"requestId":request,"status":"completed","reply":"done"])
+    let http = TestHTTP { call in
+        if call.operation == "sendHostedTurn" {
+            #expect(call.body == Data(#"{"text":"hello"}"#.utf8))
+            return json(202, response)
+        }
+        #expect(call.operation == "hostedTurn")
+        #expect(call.body == nil)
+        return json(200, response)
+    }
+    let rest = NativeREST(session: credentials, transport: http)
+    #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: "hello").reply == "done")
+    #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request).status == .completed)
+}

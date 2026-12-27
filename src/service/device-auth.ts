@@ -40,6 +40,8 @@ export class DeviceAuth {
     const token = parseDeviceBearer(authorization);
     return this.store.transaction(async db => {
       if(isolation==="repeatable read")await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      // Release waiting pool slots while another request holds this device through admission.
+      await db.query("SET LOCAL lock_timeout='2s'");
       if (!(await db.query("SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active' FOR SHARE")).rowCount) throw new NativeApiError(503,"service_held");
       const { rows: [raw] } = await db.query(`SELECT owner_id,bearer_digest,
         revoked_at IS NULL AND last_seen_at > clock_timestamp()-interval '180 days' AS valid
@@ -49,6 +51,7 @@ export class DeviceAuth {
       if (!row.valid || row.bearer_digest.length !== token.digest.length || !timingSafeEqual(row.bearer_digest, token.digest)) throw unauthenticated();
       await db.query(`UPDATE birbcrew_ts.devices SET last_seen_at=clock_timestamp()
         WHERE device_id=$1 AND last_seen_at < clock_timestamp()-interval '1 hour'`, [token.deviceId]);
+      await db.query("SET LOCAL lock_timeout TO DEFAULT");
       return action(db, { ownerId: row.owner_id, deviceId: token.deviceId });
     });
   }

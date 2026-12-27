@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import tempfile
 import sys
 
@@ -50,7 +51,8 @@ def describe(model):
     manifest = HERE / "z-image-turbo.json" if model == "z-image-turbo" else STATE / "manifests" / (model + ".json")
     record = {"id": model, "label": model, "state": "unavailable", "reason": "unqualified"}
     try:
-        if (STATE / "qualified-images" / (model + ".fault")).exists():
+        fault = STATE / "qualified-images" / (model + ".fault")
+        if fault.exists() and time.time() - fault.stat().st_mtime < 60:
             return {**record, "reason": "backend_unavailable"}
         qualification = json.loads((STATE / "qualified-images" / (model + ".json")).read_bytes())
         entries = json.loads(manifest.read_bytes())
@@ -99,6 +101,8 @@ def run():
         if not headroom() or not space_ok() or (STATE / "admissions-suspended").exists():
             return 75
         descriptor = describe(model)
+        if descriptor.get("reason") == "backend_unavailable":
+            return 75
         if descriptor["state"] != "ready":
             raise ValueError("model unavailable")
         action = descriptor["actions"][request["action"]]
@@ -129,7 +133,7 @@ def run():
                         text = stream.read().lower()
                     if b"out of memory" in text or b"outofmemoryerror" in text:
                         (STATE / "qualified-images" / (model + ".fault")).touch(mode=0o600)
-                        break
+                        return 77
         return result.returncode
 
 

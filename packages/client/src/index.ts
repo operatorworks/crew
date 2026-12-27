@@ -222,6 +222,7 @@ export class CrewClient {
             ...(input.body === undefined
               ? {}
               : { "Content-Type": "application/json" }),
+            ...(route.path === routes.listModels.path ? { Prefer: "include-registered-profiles" } : {}),
             Accept: "application/json",
           },
           ...(input.body === undefined

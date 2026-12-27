@@ -16,6 +16,7 @@ struct NativeTransport: ClientTransport {
         "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
         "listImageModels": 200, "uploadImage": 201, "generateImage": 202,
         "listImages": 200, "cancelImage": 200, "deleteImage": 200, "imageStatus": 200, "imageContent": 200,
+        "sendHostedTurn": 202, "hostedTurn": 200,
         "listModels": 200, "createMember": 201, "listMembers": 200,
         "notificationInbox": 200, "markNotificationsRead": 200,
     ]
@@ -26,6 +27,9 @@ struct NativeTransport: ClientTransport {
               let path = original.path, path.hasPrefix("/v1/"), !path.hasPrefix("//") else { throw CrewFailure.invalidInput }
         try Task.checkCancellation()
         var request = original
+        if operationID == "listModels", let prefer = HTTPField.Name("Prefer") {
+            request.headerFields[prefer] = "include-registered-profiles"
+        }
         let requestData: Data?
         if let body {
             let encoded: Data

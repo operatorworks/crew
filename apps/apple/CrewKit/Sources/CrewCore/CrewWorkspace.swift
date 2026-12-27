@@ -11,6 +11,7 @@ import OpenAPIRuntime
     public private(set) var pendingDeviceName: String?
     public private(set) var devices: [Components.Schemas.Device] = []
     public private(set) var imageModels: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
+    public private(set) var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload = []
     public private(set) var models: [Components.Schemas.QualifiedModel] = []
     public private(set) var members: [Components.Schemas.Member] = []
     public private(set) var jobs: [Components.Schemas.Job] = []
@@ -62,6 +63,53 @@ import OpenAPIRuntime
                 hash: @escaping CommandJournal.Digest = CommandDigest.sha256,
                 secret: @escaping @Sendable () throws -> String = EnrollmentSecret.generate) {
         self.vault = vault; self.directory = directory; self.transport = transport; self.observer = observer; self.hash = hash; self.secret = secret
+    }
+    private func hostedDraftURL(member: String, conversation: String, request: String) async throws -> URL {
+        guard let session else { throw CrewFailure.unauthenticated }
+        let expected = generation
+        let binding = try await session.authorization()
+        guard expected == generation else { throw CrewFailure.conflict }
+        let scope = try hash(Data([server, binding.bearer, member, conversation, request].joined(separator: "|").utf8))
+        return directory.appendingPathComponent("turn-" + scope + ".json")
+    }
+    public func pendingHostedMessage(member: String, conversation: String, request: String) async throws -> String? {
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try JSONDecoder().decode(String.self, from: Data(contentsOf: file))
+    }
+    public func discardHostedMessage(member: String, conversation: String, request: String) async throws {
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    }
+    public func hostedTurn(member: String, conversation: String, request: String, text: String?) async throws -> Components.Schemas.SendHostedTurnResponse {
+        guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
+        let expected = generation
+        let file = try await hostedDraftURL(member: member, conversation: conversation, request: request)
+        guard expected == generation else { throw CrewFailure.conflict }
+        if let text {
+            if FileManager.default.fileExists(atPath: file.path) {
+                let previous = try JSONDecoder().decode(String.self, from: Data(contentsOf: file))
+                guard previous.utf8.elementsEqual(text.utf8) else { throw CrewFailure.conflict }
+            } else {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(text)
+                #if os(iOS)
+                try data.write(to: file, options: [.atomic, .completeFileProtection])
+                #else
+                try data.write(to: file, options: [.atomic])
+                #endif
+            }
+        }
+        let receipt: Components.Schemas.SendHostedTurnResponse
+        do {
+            receipt = try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: text)
+        } catch CrewFailure.invalidInput {
+            try? FileManager.default.removeItem(at: file)
+            throw CrewFailure.invalidInput
+        }
+        try? FileManager.default.removeItem(at: file)
+        guard expected == generation else { throw CrewFailure.conflict }
+        return receipt
     }
     public func imageConnection() throws -> NativeREST {
         guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
@@ -211,9 +259,12 @@ import OpenAPIRuntime
         let expected = generation
         error = nil; featureNotice = nil
         do {
-            let fetchedDevices = try await rest.devices(), fetchedModels = try await rest.models()
+            let fetchedDevices = try await rest.devices(), fetchedModels = try await rest.modelCatalog()
             guard generation == expected else { return }
-            devices = fetchedDevices; models = fetchedModels
+            devices = fetchedDevices; models = fetchedModels.models
+            registeredProfiles = (fetchedModels.registeredProfiles ?? []).filter { entry in
+                !fetchedModels.models.contains { $0.engine.rawValue == entry.engine.rawValue && $0.profileId == entry.profile }
+            }
         } catch { guard generation == expected else { return }; report(error, expected: expected) }
         do {
             let choices = try await rest.imageModels()
@@ -231,7 +282,7 @@ import OpenAPIRuntime
         guard generation == expected else { return }
         if stored == nil { clearPrivateImageDrafts(); clearConnection(); phase = .pairing }
     }
-    public func createAgent(name: String, instructions: String, profile: String) async -> CreationSubmission {
+    public func createAgent(name: String, instructions: String, profile: String, registeredEngine: String? = nil) async -> CreationSubmission {
         guard !busy, let journal, let commands else { return .invalid }
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
@@ -239,7 +290,11 @@ import OpenAPIRuntime
         do {
             let entry: JournalEntry
             let id = UUID().uuidString.lowercased()
-            if imageModels.contains(where: { $0.profile == profile && $0.state == .ready }) {
+            if let registeredEngine {
+                guard registeredProfiles.contains(where: { $0.engine.rawValue == registeredEngine && $0.profile == profile }),
+                      let engine = Components.Schemas.CreateMember.EnginePayload(rawValue: registeredEngine) else { return .invalid }
+                entry = try await journal.prepareMember(requestID: id, displayName: name, profile: profile, engine: engine, instructions: instructions.isEmpty ? nil : instructions)
+            } else if imageModels.contains(where: { $0.profile == profile && $0.state == .ready }) {
                 entry = try await journal.prepareImageMember(requestID: id, displayName: name, profile: profile)
             } else if let model = models.first(where: { $0.profileId == profile && $0.readiness == .ready }) {
                 entry = try await journal.prepareAgent(requestID: id, displayName: name, instructions: instructions.isEmpty ? nil : instructions, model: model)
@@ -453,6 +508,6 @@ import OpenAPIRuntime
     }
     private func clearConnection() {
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
-        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; members = []; jobs = []; requests = []; invitation = nil
+        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
     }
 }

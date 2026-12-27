@@ -125,6 +125,8 @@ class Service:
                                 return "indeterminate", None
                     if child.returncode == 75 and not message:
                         return "accepted", None
+                    if child.returncode == 77 and started:
+                        return "resource_exhausted", None
                     if child.returncode or not started:
                         return "failed", None
                     with (job / "result.png").open("rb") as source:

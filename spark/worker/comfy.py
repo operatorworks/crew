@@ -135,6 +135,7 @@ if __name__ == '__main__':
     parser.add_argument('--cuda-probe', action='store_true')
     parser.add_argument('--graph-probe', action='store_true')
     args = parser.parse_args()
-    cuda()
-    if not args.cuda_probe:
+    if args.cuda_probe:
+        cuda()
+    else:
         execute(args.graph_probe)

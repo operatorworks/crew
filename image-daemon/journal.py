@@ -82,7 +82,10 @@ class Journal:
     def status(self, operation):
         with self.transaction() as conn:
             row = conn.execute("SELECT state, digest, cancel FROM operations WHERE id=?", (operation,)).fetchone()
-            return {**self.identity, "id": operation, **(dict(row) if row else {"state": "unknown"})}
+            fields = dict(row) if row else {"state": "unknown"}
+            if fields["state"] == "resource_exhausted":
+                fields.update(state="failed", reason="resource_exhausted")
+            return {**self.identity, "id": operation, **fields}
 
     def accept(self, operation, body, expected):
         if expected != self.identity:
