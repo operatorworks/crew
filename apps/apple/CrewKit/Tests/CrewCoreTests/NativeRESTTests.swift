@@ -644,18 +644,21 @@ private actor StorageGate {
     let input = UUID().uuidString.lowercased()
     let upload = try JSONSerialization.data(withJSONObject: ["id": input, "digest": credentialHash,
         "expiresAt": "2030-12-01T12:00:00.000Z"])
-    let first = CrewWorkspace(vault: vault, directory: directory, transport: TestHTTP { call in
-        if call.operation == "uploadImage" { return json(201, upload) }
-        if call.operation == "generateImage" { return json(503, Data(#"{"error":"retry_same_request"}"#.utf8)) }
-        throw CrewFailure.unavailable
-    }, hash: credentialDigest)
-    await first.connect("https://crew.example")
-    await #expect(throws: CrewFailure.unknownOutcome) { try await first.submitImage(member: member, request, images: [Data([137,80,78,71])]) }
-    var draft = try #require(try await first.savedImageDraft(member: member))
-    #expect(draft.pending && draft.generationAttempted)
-    draft.created = Date().addingTimeInterval(-7200)
-    draft.inputs[0].upload?.expiresAt = .distantPast
-    try JSONEncoder().encode(draft).write(to: directory.appending(path: "image-" + credentialHash + ".json"))
+    // End the first workspace lifetime so the simulated relaunch can lock its journal.
+    do {
+        let first = CrewWorkspace(vault: vault, directory: directory, transport: TestHTTP { call in
+            if call.operation == "uploadImage" { return json(201, upload) }
+            if call.operation == "generateImage" { return json(503, Data(#"{"error":"retry_same_request"}"#.utf8)) }
+            throw CrewFailure.unavailable
+        }, hash: credentialDigest)
+        await first.connect("https://crew.example")
+        await #expect(throws: CrewFailure.unknownOutcome) { try await first.submitImage(member: member, request, images: [Data([137,80,78,71])]) }
+        var draft = try #require(try await first.savedImageDraft(member: member))
+        #expect(draft.pending && draft.generationAttempted)
+        draft.created = Date().addingTimeInterval(-7200)
+        draft.inputs[0].upload?.expiresAt = .distantPast
+        try JSONEncoder().encode(draft).write(to: directory.appending(path: "image-" + credentialHash + ".json"))
+    }
     let receipt = Components.Schemas.GenerateImageResponse(id: id, memberId: member, batchId: id,
         candidateIds: [id] + (0..<3).map { _ in UUID().uuidString.lowercased() }, slot: 0,
         repeatAction: .edit, thumbnail: nil, summary: nil, status: .waiting,
@@ -669,6 +672,7 @@ private actor StorageGate {
     }
     let restored = CrewWorkspace(vault: vault, directory: directory, transport: http, hash: credentialDigest)
     await restored.connect("https://crew.example")
+    try #require(restored.phase == .connected)
     try await restored.submitImage(member: member, nil)
     #expect(try await restored.savedImageDraft(member: member) == nil)
     #expect(await http.calls.filter { $0.operation == "generateImage" }.count == 1)
