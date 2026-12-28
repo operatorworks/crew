@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# Host-safety guard. Accept only an owned, ephemeral Ubuntu 24.04 CI host:
+#   - a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted, ImageOS=ubuntu24), or
+#   - a self-hosted runner whose image marks it disposable
+#     (RUNNER_ENVIRONMENT=self-hosted, CREW_EPHEMERAL_RUNNER=1, ImageOS=ubuntu24).
+# Anything else, including a developer machine, is refused.
+crew_runner_environment=${RUNNER_ENVIRONMENT:-}
+if [[ $crew_runner_environment == github-hosted ]]; then
+  crew_owned_ephemeral_host=1
+elif [[ $crew_runner_environment == self-hosted && ${CREW_EPHEMERAL_RUNNER:-} == 1 ]]; then
+  crew_owned_ephemeral_host=1
+else
+  crew_owned_ephemeral_host=0
+fi
 [[ ${CREW_EPHEMERAL_VM_INSTALL:-} == 1 && ${GITHUB_ACTIONS:-} == true &&
-   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${ImageOS:-} == ubuntu24 && $(id -u) == 0 ]] || {
-  echo 'Daemon activation fixture requires the owned ephemeral Ubuntu CI VM' >&2; exit 1;
+   $crew_owned_ephemeral_host == 1 && ${ImageOS:-} == ubuntu24 && $(id -u) == 0 ]] || {
+  echo "Daemon activation fixture requires an owned ephemeral Ubuntu 24.04 CI host: a GitHub-hosted runner, or a self-hosted runner with CREW_EPHEMERAL_RUNNER=1 (got RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}, CREW_EPHEMERAL_RUNNER=${CREW_EPHEMERAL_RUNNER:-unset}, ImageOS=${ImageOS:-unset})" >&2; exit 1;
 }
 [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP/crew-install-fixture && ! -L $RUNNER_TEMP && ! -e /opt/crew ]]
 # Hosted runners make /opt world-writable. Only this guarded disposable host

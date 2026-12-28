@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual storage lifecycle, restricted to the owned ephemeral hosted VM."""
+"""Actual storage lifecycle, restricted to an owned ephemeral CI VM."""
 import hashlib
 import importlib.util
 import json
@@ -10,9 +10,21 @@ import shutil
 import subprocess
 import uuid
 
-assert os.getuid() == 0 and os.environ.get('CREW_EPHEMERAL_VM_INSTALL') == '1'
-assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
-assert os.environ.get('ImageOS') == 'ubuntu24'
+# Host-safety guard. Accept only an owned, ephemeral Ubuntu 24.04 CI host: a
+# GitHub-hosted runner, or a self-hosted runner whose image marks it disposable
+# (CREW_EPHEMERAL_RUNNER=1). Anything else, including a developer machine, is refused.
+runner_environment = os.environ.get('RUNNER_ENVIRONMENT')
+owned_ephemeral_host = runner_environment == 'github-hosted' or (
+    runner_environment == 'self-hosted' and os.environ.get('CREW_EPHEMERAL_RUNNER') == '1')
+if not (os.getuid() == 0 and os.environ.get('CREW_EPHEMERAL_VM_INSTALL') == '1'
+        and os.environ.get('GITHUB_ACTIONS') == 'true' and owned_ephemeral_host
+        and os.environ.get('ImageOS') == 'ubuntu24'):
+    raise SystemExit(
+        'Workspace storage fixture requires an owned ephemeral Ubuntu 24.04 CI host: a GitHub-hosted '
+        'runner, or a self-hosted runner with CREW_EPHEMERAL_RUNNER=1 (got RUNNER_ENVIRONMENT={}, '
+        'CREW_EPHEMERAL_RUNNER={}, ImageOS={})'.format(
+            runner_environment or 'unset', os.environ.get('CREW_EPHEMERAL_RUNNER') or 'unset',
+            os.environ.get('ImageOS') or 'unset'))
 assert platform.freedesktop_os_release()['ID'] == 'ubuntu' and platform.freedesktop_os_release()['VERSION_ID'] == '24.04'
 runner = Path(os.environ['RUNNER_TEMP'])
 fixture = runner / 'crew-install-fixture'
