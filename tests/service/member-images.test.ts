@@ -209,3 +209,48 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
     await fixture.stop();
   }
 });
+
+test("catalog updates preserve separate member bindings and withdraw only missing capabilities",async t=>{
+  const {store,pool,auth}=await nativeDatabase(t);
+  const actor=await enrolled(auth);
+  const {configureSources,poll}=await import("../../src/service/image-source.ts");
+  const {NativeAgents}=await import("../../src/service/native-agents.ts");
+  const {imageRoute,listImageModels}=await import("../../src/service/member-images.ts");
+  const agents=new NativeAgents(store);
+  const source={id:"fixture",backend:"custom",origin:"https://fixture.invalid",scope:"shared" as const,
+    ca:"",certificate:"",key:"",tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),
+      minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  await configureSources(store,[source]);
+  const dimensions={width:64,height:64};
+  const generate={defaults:dimensions,dimensions:[dimensions],maxPromptBytes:100};
+  const edit={...generate,inputs:{min:1,max:1,types:["image/png"],maxBytes:10000}};
+  const one={id:"ceramic",label:"Studio",state:"ready",actions:{generate}};
+  const two={...one,id:"ochre",label:"Print",actions:{generate,edit}};
+  const update=(models:unknown[],complete=true)=>poll(store,source,async()=>{
+    return Buffer.from(JSON.stringify({version:1,complete,models}));
+  });
+  await update([one,two]);
+  const catalog=await store.transaction(db=>listImageModels(db,actor.ownerId));
+  const bind=async(label:string)=>{
+    const {profile}=catalog.models.find(model=>model.label===label);
+    return auth.within(actor.header,(db,device)=>agents.create(db,device,
+      {engine:"image",requestId:randomUUID(),profile,displayName:label}));
+  };
+  const a=await bind(one.label), b=await bind(two.label);
+  const submit=(memberId:string,operation="generate")=>store.transaction(db=>imageRoute(db,actor.ownerId,
+    "POST","/v1/members/"+memberId+"/images",{id:randomUUID(),prompt:"fixture",operation,settings:{},inputIds:operation==="edit"?[randomUUID()]:[]}));
+  await submit(a.memberId);
+  await update([one,{...two,label:"Renamed",actions:{generate}},{...one,id:"third"}]);
+  await submit(b.memberId);
+  assert.deepEqual((await pool.query("SELECT source_id,backend_id,model_id FROM birbcrew_ts.image_operations ORDER BY model_id")).rows,
+    [one,two].map(model=>({source_id:source.id,backend_id:source.backend,model_id:model.id})));
+  await assert.rejects(submit(b.memberId,"edit"),/invalid_settings/);
+  await update([one],false);
+  await pool.query("UPDATE birbcrew_ts.image_models SET seen_at=now()-interval '91 seconds' WHERE model_id=$1",[two.id]);
+  await assert.rejects(submit(b.memberId),/selected_model_unavailable/);
+  await update([one,two]);
+  await update([one]);
+  await assert.rejects(submit(b.memberId),/selected_model_unavailable/);
+  const remaining=await store.transaction(db=>listImageModels(db,actor.ownerId));
+  assert.equal(remaining.models.find(model=>model.profile===catalog.models.find(m=>m.label===one.label).profile).state,"ready");
+});

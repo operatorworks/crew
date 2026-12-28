@@ -59,10 +59,10 @@ export async function configureSources(store:MemberStore,configured:ImageSource[
   });
 }
 
-export async function poll(store:MemberStore,source:ImageSource) {
+export async function poll(store:MemberStore,source:ImageSource,send=exchange) {
   await store.transaction(async db=>{
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["image-poll:"+source.id]);
-    const snap=catalog.parse(JSON.parse((await exchange(source,"GET","/v1/catalog")).toString()));
+    const snap=catalog.parse(JSON.parse((await send(source,"GET","/v1/catalog")).toString()));
     const seen=new Set<string>();
     for(const model of snap.models) {
       if(!model.label.trim() || seen.has(model.id) || Buffer.byteLength(model.label)>256)throw Error("invalid model identity");
