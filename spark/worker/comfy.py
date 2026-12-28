@@ -14,7 +14,7 @@ from PIL import Image, ImageOps, ImageStat
 import yaml
 
 from components import REGISTRY
-from context_failure import comfy_failure, publish
+from context_failure import COMFY_STARTUP, comfy_failure, publish
 from workflows import graph_for
 
 LIMIT = 8 << 20
@@ -72,7 +72,7 @@ def execute(probe=False):
             for _ in range(180):
                 if server.poll() is not None:
                     if server.returncode and comfy_failure(STATE / 'backend.log'):
-                        publish(STATE, 'comfy_startup')
+                        publish(STATE, COMFY_STARTUP)
                     raise RuntimeError('backend failed to start')
                 try:
                     fetch('/system_stats')

@@ -11,11 +11,17 @@ import time
 import tempfile
 import sys
 
-from context_failure import classified
+from context_failure import classified, phase_for
+from functools import partial
+from typing import NamedTuple
 from components import HERE, REGISTRY, validate, verify
 
 STATE = Path(os.environ["OP_SPARK_STATE"])
 ROOT = Path(os.environ["OP_MODEL_ROOT"])
+
+
+class ContextAllocationFailure(NamedTuple):
+    exit_status: int
 
 
 def verify_components(model, entries):
@@ -107,6 +113,16 @@ def admission(lease, model):
     return None, reason
 
 
+def reacquire(lease, model, deadline):
+    reason = "relaunch_timeout"
+    while time.monotonic() < deadline:
+        descriptor, reason = admission(lease, model)
+        if descriptor is not None or reason == "unqualified":
+            return descriptor, reason
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    return None, reason
+
+
 def validate_request(request, descriptor):
     action = descriptor["actions"][request["action"]]
     if request["settings"] != action["defaults"] or not 0 < len(request["prompt"].encode()) <= action["maxPromptBytes"]:
@@ -135,7 +151,9 @@ def run():
         print('{"event":"started"}', flush=True)
         start = time.monotonic()
         deadline = None
-        for attempt, delay in enumerate((5, 20, 60, 120, 0), 1):
+        log = partial(diagnostic, phase_for(model), start)
+        delays = (5, 20, 60, 120)
+        for attempt in range(1, len(delays) + 2):
             with tempfile.TemporaryDirectory(dir=job) as directory:
                 spool = Path(directory)
                 if frames:
@@ -144,40 +162,34 @@ def run():
                     (spool / "input" / f"source{i}.png").write_bytes(frame)
                 (spool / "request.json").write_text(json.dumps(control))
                 if deadline is not None and time.monotonic() >= deadline:
-                    diagnostic(attempt - 1, start, "relaunch_timeout", 0, 77)
+                    log(attempt - 1, "relaunch_timeout", 0, 77)
                     return 77
                 status = launch(spool, model)
                 if status == 0:
                     (spool / "result.png").replace(job / "result.png")
-                if status != "context":
+                if not isinstance(status, ContextAllocationFailure):
                     if attempt > 1:
-                        diagnostic(attempt, start, "completed", 0, status)
+                        log(attempt, "completed", 0, status)
                     return status
                 if deadline is None:
                     deadline = time.monotonic() + 270
             fcntl.flock(lease, fcntl.LOCK_UN)
-            if not delay:
-                diagnostic(attempt, start, "context_exhausted", 0, 77)
+            if attempt > len(delays):
+                log(attempt, "context_exhausted", 0, 77)
                 return 77
-            diagnostic(attempt, start, "context_allocation", delay, None)
+            delay = delays[attempt - 1]
+            log(attempt, "context_allocation", delay, status.exit_status)
             time.sleep(min(delay, max(0, deadline - time.monotonic())))
-            if time.monotonic() >= deadline:
-                diagnostic(attempt, start, "relaunch_timeout", 0, 77)
-                return 77
-            descriptor, reason = admission(lease, model)
-            while descriptor is None:
-                if reason == "unqualified":
-                    diagnostic(attempt, start, reason, 0, 1)
-                    return 1
-                time.sleep(min(1, max(0, deadline - time.monotonic())))
-                if time.monotonic() >= deadline:
-                    diagnostic(attempt, start, reason, 0, 1)
-                    return 1
-                descriptor, reason = admission(lease, model)
+            descriptor, reason = reacquire(lease, model, deadline)
+            if descriptor is None:
+                # Only context exhaustion can return 77. Admission failures are ordinary failures.
+                status = 77 if reason == "relaunch_timeout" else 1
+                log(attempt, reason, 0, status)
+                return status
             validate_request(request, descriptor)
 
 
-def diagnostic(attempt, start, outcome, delay, status):
+def diagnostic(phase, start, attempt, outcome, delay, status):
     import logging
     from logging.handlers import RotatingFileHandler
     try:
@@ -185,7 +197,7 @@ def diagnostic(attempt, start, outcome, delay, status):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             handler = RotatingFileHandler(STATE / "image-recovery.log", maxBytes=65536, backupCount=1)
             try:
-                entry = json.dumps(dict(attempt=attempt, elapsed=round(time.monotonic()-start, 2),
+                entry = json.dumps(dict(phase=phase, attempt=attempt, elapsed=round(time.monotonic()-start, 2),
                                         outcome=outcome, wait=delay, status=status))
                 handler.emit(logging.makeLogRecord({"msg": entry}))
             finally:
@@ -195,7 +207,7 @@ def diagnostic(attempt, start, outcome, delay, status):
         pass
 
 
-def launch(job, model):
+def launch(spool, model):
     parent = os.getpid()
     libc = ctypes.CDLL(None)
 
@@ -203,15 +215,14 @@ def launch(job, model):
         if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
             os._exit(1)
 
-    with (job / "runner.log").open("wb") as log:
+    with (spool / "runner.log").open("wb") as log:
         result = subprocess.run([HERE / "isolated-comfy"], stdout=log, stderr=log, preexec_fn=bind_parent,
-                                env={**os.environ, "OP_SPARK_MODEL": model, "OP_SPARK_SPOOL": str(job)})
+                                env={**os.environ, "OP_SPARK_MODEL": model, "OP_SPARK_SPOOL": str(spool)})
     if result.returncode:
-        phase = "flux_context" if model == "flux1-dev" else "comfy_startup"
-        if classified(job, phase):
-            return "context"
+        if classified(spool, phase_for(model)):
+            return ContextAllocationFailure(result.returncode)
         for filename in ("runner.log", "backend.log"):
-            path = job / filename
+            path = spool / filename
             if path.exists():
                 with path.open("rb") as stream:
                     stream.seek(max(0, path.stat().st_size - 65536))
@@ -219,6 +230,7 @@ def launch(job, model):
                 if b"out of memory" in text or b"outofmemoryerror" in text:
                     (STATE / "qualified-images" / (model + ".fault")).touch(mode=0o600)
                     return 77
+    # Only this adapter can signal busy admission or workload exhaustion.
     return 1 if result.returncode in (75, 77) else result.returncode
 
 

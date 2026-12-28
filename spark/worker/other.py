@@ -5,7 +5,7 @@ import subprocess
 import time
 import urllib.request
 
-from context_failure import driver_failure, publish
+from context_failure import FLUX_CONTEXT, driver_failure, publish
 from components import REGISTRY
 
 STATE=Path('/state')
@@ -19,7 +19,7 @@ def flux(r):
         torch.cuda.mem_get_info()
     except RuntimeError as error:
         if isinstance(error, torch.cuda.OutOfMemoryError) or driver_failure(str(error).encode()):
-            publish(STATE, 'flux_context')
+            publish(STATE, FLUX_CONTEXT)
         raise
     (STATE / 'submitted').touch(exist_ok=False)
     pipe=FluxPipeline.from_pretrained('/weights/aoxo/flux.1dev-abliteratedv2',

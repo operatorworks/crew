@@ -60,37 +60,23 @@ class WorkerTests(unittest.TestCase):
             with patch.dict(describe.__globals__, {"verify_components": lambda *_: None}):
                 self.assertEqual(describe(model)["state"], "ready")
 
-    def test_preinference_evidence(self):
-        from context_failure import classified, comfy_failure, publish
-        with tempfile.TemporaryDirectory() as directory:
-            spool = Path(directory)
-            log = spool / 'backend.log'
-            from test_phases import TRACE
-            log.write_bytes(TRACE)
-            self.assertTrue(comfy_failure(log))
-            with log.open('ab') as stream:
-                stream.write(b'ValueError: unrelated failure\n')
-            self.assertFalse(comfy_failure(log))
-            publish(spool, 'comfy_startup')
-            self.assertTrue(classified(spool, 'comfy_startup'))
-            self.assertFalse(classified(spool, 'flux_context'))
-            evidence = spool / 'context.failure'
-            encoded = evidence.read_bytes()
-            for malformed in (b'', b'{}', encoded + b' ', encoded * 8):
-                evidence.write_bytes(malformed)
-                self.assertFalse(classified(spool, 'comfy_startup'))
-            evidence.write_bytes(encoded)
-            (spool / 'submitted').touch()
-            self.assertFalse(classified(spool, 'comfy_startup'))
-
     def test_recovery_with_fresh_attempts(self):
         import contextlib
         import fcntl
         import io
         from context_failure import publish
         from subprocess import CompletedProcess
-        for failures, expected in [(1, 0), (4, 0), (5, 77), ('workload', 77), ('other', 1), ('timeout', 77)]:
-            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
+        schedule = [5, 20, 60, 120]
+        cases = [
+            ("single retry", ["context", "ok"], 1, 0, [5]),
+            ("ready after 197s", ["context"] * 4 + ["ok"], 1, 0, schedule),
+            ("persistent", ["context"] * 5, 1, 77, schedule),
+            ("workload", ["workload"], 1, 77, []),
+            ("other", ["other"], 1, 1, []),
+            ("timeout", ["context"], 55, 77, [5]),
+        ]
+        for case, outcomes, clock_scale, expected, expected_waits in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 job = Path(directory)
                 lock = job / 'lock'
                 lock.touch()
@@ -114,14 +100,17 @@ class WorkerTests(unittest.TestCase):
                     frame.write_bytes(b'modified')
                     control = json.loads((spool / 'request.json').read_text())
                     self.assertEqual(control['seed'], 42)
-                    if failures == 'workload':
+                    outcome = outcomes[len(calls) - 1]
+                    if outcome == 'workload':
                         stdout.write(b'out of memory')
-                    elif failures == 'other':
+                    elif outcome == 'other':
                         return CompletedProcess(argv, 75)
-                    elif failures == 'timeout' or (failures == 4 and sum(waits) < 197) or len(calls) <= failures:
+                    elif outcome == 'context':
                         publish(spool, 'comfy_startup')
                         stdout.write(b'out of memory')
                     else:
+                        if case == 'ready after 197s':
+                            self.assertGreaterEqual(sum(waits), 197)
                         (spool / 'result.png').write_bytes(b'verified fixture')
                         return CompletedProcess(argv, 0)
                     return CompletedProcess(argv, 1)
@@ -136,12 +125,12 @@ class WorkerTests(unittest.TestCase):
                     with patch.dict(run.__globals__, describe=lambda _: descriptor), \
                             patch.object(Path, 'cwd', return_value=job), \
                             patch('resources.headroom', return_value=True), patch('resources.space_ok', return_value=True), \
-                            patch('time.sleep', backoff), patch('time.monotonic', lambda: sum(waits) * (55 if failures == 'timeout' else 1)), patch('subprocess.run', child), \
+                            patch('time.sleep', backoff), patch('time.monotonic', lambda: sum(waits) * clock_scale), patch('subprocess.run', child), \
                             contextlib.redirect_stdout(io.StringIO()) as events:
                         self.assertEqual(run(), expected)
                 self.assertEqual(events.getvalue().splitlines(), ['{"event":"started"}'])
-                self.assertEqual(waits, [5, 20, 60, 120][:min(failures, 4)] if type(failures) is int else [5] if failures == 'timeout' else [])
-                self.assertEqual((job/'qualified-images/klein-4b.fault').exists(), failures == 'workload')
+                self.assertEqual(waits, expected_waits)
+                self.assertEqual((job/'qualified-images/klein-4b.fault').exists(), case == 'workload')
                 self.assertEqual((job/'request.json').read_text(), raw)
                 self.assertEqual((job/'result.png').exists(), expected == 0)
                 self.assertTrue(all(not path.exists() for path in calls))
@@ -169,7 +158,7 @@ class WorkerTests(unittest.TestCase):
                         fcntl.flock(contender, fcntl.LOCK_UN)
                 run = runpy.run_path(str(HERE/'image-backend'))['run']
                 from unittest.mock import Mock
-                launch = Mock(return_value='context')
+                launch = Mock(return_value=run.__globals__['ContextAllocationFailure'](1))
                 with patch.dict(run.__globals__, describe=lambda _: descriptor, launch=launch), \
                         patch('resources.headroom', return_value=True), patch('resources.space_ok',return_value=True), \
                         patch('time.monotonic',lambda: now),patch('time.sleep',sleep),patch.object(Path,'cwd',return_value=job):

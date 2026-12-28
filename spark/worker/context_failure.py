@@ -1,7 +1,15 @@
-"""Private evidence written only by an isolated runner before inference."""
+"""Publish and validate private evidence of pre-inference CUDA allocation failure."""
 
 import os
 import stat
+
+
+COMFY_STARTUP = "comfy_startup"
+FLUX_CONTEXT = "flux_context"
+
+
+def phase_for(model):
+    return FLUX_CONTEXT if model == "flux1-dev" else COMFY_STARTUP
 
 
 def record(phase):
@@ -43,6 +51,7 @@ def comfy_failure(path):
 
 
 def classified(state, phase):
+    # Any evidence of submission or completion contradicts a startup failure.
     if any(
         (state / name).exists() for name in ("submitted", "handle", "result.png", "opened.json")
     ):

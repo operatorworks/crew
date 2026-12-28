@@ -19,6 +19,28 @@ TRACE = b'Traceback (most recent call last):\n  File "backend.py"\n' + CUDA_EXCE
 
 
 class PhaseTests(unittest.TestCase):
+    def test_preinference_evidence(self):
+        from context_failure import classified, comfy_failure, publish
+        with tempfile.TemporaryDirectory() as directory:
+            spool = Path(directory)
+            log = spool / 'backend.log'
+            log.write_bytes(TRACE)
+            self.assertTrue(comfy_failure(log))
+            with log.open('ab') as stream:
+                stream.write(b'ValueError: unrelated failure\n')
+            self.assertFalse(comfy_failure(log))
+            publish(spool, 'comfy_startup')
+            self.assertTrue(classified(spool, 'comfy_startup'))
+            self.assertFalse(classified(spool, 'flux_context'))
+            evidence = spool / 'context.failure'
+            encoded = evidence.read_bytes()
+            for malformed in (b'', b'{}', encoded + b' ', encoded * 8):
+                evidence.write_bytes(malformed)
+                self.assertFalse(classified(spool, 'comfy_startup'))
+            evidence.write_bytes(encoded)
+            (spool / 'submitted').touch()
+            self.assertFalse(classified(spool, 'comfy_startup'))
+
     def test_flux_context_and_weight_allocation(self):
         import other
 

@@ -28,14 +28,17 @@ class DaemonRecoveryTests(unittest.TestCase):
             state.mkdir()
             (root / "gpu.lock").touch()
             settings = dict(width=512, height=512, steps=1, seed=0)
-            action = dict(
-                dimensions=[dict(width=512, height=512)],
-                defaults=settings,
-                steps=dict(min=1, max=1),
-                seed=dict(min=0, max=0),
-                maxPromptBytes=512,
-            )
-            descriptor = dict(id=model, label=model, state="ready", actions=dict(generate=action))
+            qualified = root / "qualified-images"
+            qualified.mkdir()
+            manifest = []
+            if model == "z-image-turbo":
+                manifest = json.loads((HERE / "z-image-turbo.json").read_bytes())
+                (root / "z-image-turbo.json").write_text(json.dumps(manifest))
+            else:
+                (root / "manifests").mkdir()
+                (root / "manifests" / (model + ".json")).write_text(json.dumps(manifest))
+            record = dict(manifest=manifest, size=512, steps=1, seed=0)
+            (qualified / (model + ".json")).write_text(json.dumps(record))
             wrapper = root / "adapter"
             wrapper.write_text(f"""#!/usr/bin/python3 -BS
 import json, os, runpy, sys
@@ -44,9 +47,9 @@ sys.path.insert(0, {str(HERE)!r})
 import resources
 resources.space_ok = resources.headroom = lambda: True
 run = runpy.run_path({str(HERE / "image-backend")!r})['run']
-run.__globals__.update(HERE=Path({directory!r}),describe=lambda model: {descriptor!r})
+run.__globals__.update(HERE=Path({directory!r}),verify_components=lambda *_: None)
 if sys.argv[1] == 'describe':
-    print(json.dumps(dict(version=1,complete=True,models=[{descriptor!r}])))
+    print(json.dumps(dict(version=1,complete=True,models=[run.__globals__['describe']({model!r})])))
 else:
     Path({str(root / "adapter.pid")!r}).write_text(str(os.getpid()))
     sys.exit(run())
@@ -78,6 +81,10 @@ chunk = runpy.run_path({str(DAEMON / "fake-backend")!r})['chunk']
                 OP_MODEL_ROOT=directory,
                 OP_SPARK_GPU_LOCK=str(root / "gpu.lock"),
             )
+            def check_ready():
+                catalog = json.loads(subprocess.check_output([wrapper, "describe"], env=env))
+                self.assertEqual(catalog["models"][0]["state"], "ready")
+
             entry = DAEMON / "service.py"
             if scenario == "deadline":
                 entry = root / "daemon.py"
@@ -156,9 +163,14 @@ runpy.run_path({str(DAEMON / "service.py")!r},run_name='__main__')
                     return op, headers
 
                 op, headers = submit()
-                wait(lambda: (root / "first").exists())
+                diagnostics = root / "image-recovery.log"
+                wait(lambda: diagnostics.is_file() and diagnostics.stat().st_size)
+                event = json.loads(diagnostics.read_text().splitlines()[0])
+                self.assertEqual(set(event), {"phase", "attempt", "elapsed", "outcome", "wait", "status"})
+                self.assertEqual(event["outcome"], "context_allocation")
                 wait(lambda: call("GET", op)[1]["state"] == "running")
                 self.assertEqual(call("GET", "/v1/catalog")[1]["models"][0]["state"], "ready")
+                check_ready()
                 if scenario == "success":
                     second, _ = submit()
                     for receipt in (op, second):
@@ -178,6 +190,7 @@ runpy.run_path({str(DAEMON / "service.py")!r},run_name='__main__')
                     wait(lambda: not stat.exists() or stat.read_text().split()[2] == "Z")
                 else:
                     wait(lambda: call("GET", op)[1]["state"] == "indeterminate")
+                check_ready()
                 if scenario != "success":
                     self.assertNotEqual(call("GET", op + "/result", headers=headers)[0], 200)
                 import fcntl
