@@ -16,7 +16,7 @@ import { startDelegationReconciliation } from "./delegation-reconciliation.ts";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { ChildStore } from "./children.ts";
 import { startSupervisor } from "./supervisor.ts";
-import { engineSchema, textEngines } from "./domain.ts";
+import { engineSchema, textEngines, type Engine } from "./domain.ts";
 import type { MemberProfile } from "./profiles.ts";
 import { expiryActivity, memberActivities } from "./activities.ts";
 import { memberTaskQueue, activityQueue } from "./queues.ts";
@@ -135,36 +135,33 @@ export async function runMemberWorker({ store, temporal, profiles, discovery, co
         activities:{cleanTextLocation:textLocationCleanupActivity(erasureStore,stateDir,locationId,engine)} }));
     }
     supervisor = await startSupervisor(configPath, stateDir);
-    const consumers: { engine: string; profile: string; label: string; worker: Worker }[] = [];
-    for (const [profile, engines] of profiles) {
+    const consumers = new Map<string, { engine: Engine; profile: string; label: string; worker: Worker }>();
+    const registerConsumer = async (engine: Engine, profile: string, binding: MemberProfile, publishProfile: boolean) => {
+      const taskQueue = activityQueue(engine, profile);
+      if (consumers.has(taskQueue)) return;
+      if (publishProfile) await registerProfiles(store.pool, new Map([[profile, binding]]), stateDir);
+      const worker = await Worker.create({
+        connection, namespace, activities: memberActivities(store, supervisor!, profiles, stateDir, engine), taskQueue,
+        ...(engine === "codex" && { maxConcurrentActivityTaskExecutions: 2 }),
+      });
+      serve(worker);
+      const label = engine === "pi" ? binding.pi?.model.id : binding[engine]?.model;
+      consumers.set(taskQueue, { engine, profile, label: label ?? profile, worker });
+    };
+    for (const [profile, binding] of profiles) {
       for (const engine of engineSchema.options) {
-        if (!engines[engine]) continue;
-        const activities = memberActivities(store, supervisor, profiles, stateDir, engine);
-        const worker = await Worker.create({
-          connection, namespace, activities, taskQueue: activityQueue(engine, profile),
-          ...(engine === "codex" && { maxConcurrentActivityTaskExecutions: 2 }),
-        });
-        serve(worker);
-        const label = engine === "pi" ? engines.pi?.model.id : engines[engine]?.model;
-        consumers.push({ engine, profile, label: label ?? profile, worker });
+        if (binding[engine]) await registerConsumer(engine, profile, binding, false);
       }
     }
-    const prepared = new Set(profiles.keys());
     let stopping = false;
     const refresh = async () => {
       try { await discovery?.refresh(store.pool, async names => {
         for (const name of names) {
-          if (prepared.has(name) || stopping) continue;
-          const binding = profiles.get(name)!;
-          await registerProfiles(store.pool, new Map([[name, binding]]), stateDir);
-          const worker = await Worker.create({ connection, namespace, activities: memberActivities(store, supervisor!, profiles, stateDir, "claude"),
-            taskQueue: activityQueue("claude", name) });
-          serve(worker);
-          consumers.push({engine:"claude",profile:name,label:binding.claude!.model,worker});
-          prepared.add(name);
+          if (stopping) break;
+          await registerConsumer("claude", name, profiles.get(name)!, true);
         }
       }); } catch { console.error("Claude catalog refresh unavailable"); }
-      const ready = consumers.filter(c => c.worker.getState() === "RUNNING");
+      const ready = [...consumers.values()].filter(c => c.worker.getState() === "RUNNING");
       await store.pool.query(`INSERT INTO birbcrew_ts.creation_leases(engine,profile,label,expires_at)
         SELECT engine,profile,label,now()+interval '3 minutes' FROM unnest($1::text[],$2::text[],$3::text[]) t(engine,profile,label)
         ON CONFLICT(engine,profile) DO UPDATE SET label=excluded.label,expires_at=excluded.expires_at`,

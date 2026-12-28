@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -69,7 +70,13 @@ export function claudeBindings(config: Map<string, MemberProfile>, transport: ty
   function bind(name: string, model: string) {
     modelId.parse(model);
     if (name !== discoveredName(model) && name !== `anthropic-${model}.v1`) throw new Error("Invalid Claude binding");
-    config.set(name, { accountId, claude: { ...claude, model } });
+    const binding = { accountId, claude: { ...claude, model } };
+    const existing = config.get(name);
+    if (existing) {
+      if (!isDeepStrictEqual(existing, binding)) throw new Error("Conflicting Claude binding");
+      return;
+    }
+    config.set(name, binding);
   }
   return {
     async restore(pool: Pool) {
@@ -87,10 +94,12 @@ export function claudeBindings(config: Map<string, MemberProfile>, transport: ty
         await pool.query('INSERT INTO birbcrew_ts.claude_bindings(scope,profile,model) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[scope,name,models[i]]);
       }
       await prepare(names);
+      // After expiry, a failed discovery may renew only routes the last inventory retained.
       await pool.query(`INSERT INTO birbcrew_ts.claude_availability(scope, profiles, expires_at,generation,complete) VALUES($1,$2,now()+interval '3 minutes',$3,$4)
         ON CONFLICT(scope) DO UPDATE SET profiles=excluded.profiles,expires_at=excluded.expires_at,
         generation=excluded.generation,complete=excluded.complete
-        WHERE claude_availability.generation<excluded.generation AND (excluded.complete OR NOT claude_availability.complete)`,
+        WHERE claude_availability.generation<excluded.generation AND (excluded.complete OR NOT claude_availability.complete
+          OR (claude_availability.expires_at<=now() AND excluded.profiles <@ claude_availability.profiles))`,
         [scope,names,attempt.generation,complete]);
     }
   };

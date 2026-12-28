@@ -7,6 +7,7 @@ import { startClaudeFixtureProvider } from "../fixtures/engines/claude/index.mts
 import { runClaudeTurn } from "../../src/service/claude.ts";
 import test from "node:test";
 import { nativeDatabase } from "./native-fixtures.ts";
+import { readCreationChoices } from "../../src/service/native-agents.ts";
 import { claudeBindings } from "../../src/service/claude-catalog.ts";
 import type { MemberProfile } from "../../src/service/profiles.ts";
 
@@ -66,4 +67,45 @@ test("an older in-flight refresh cannot bring a withdrawn model back after anoth
   finally { resume.resolve(); await slow; }
   const {rows:[published]} = await pool.query("SELECT profiles FROM birbcrew_ts.claude_availability");
   assert.deepEqual(published.profiles,current);
+});
+
+test("expired Claude inventory permits configured fallback only for a model in the last complete inventory", async t => {
+  const {pool, store} = await nativeDatabase(t);
+  const model = "claude-sonnet-1";
+  const profile = `anthropic-${model}.v1`;
+  const profiles = new Map<string, MemberProfile>([[profile, {
+    accountId:"fixture", claude:{apiKey:"fixture", baseUrl:"https://api.anthropic.com", model}
+  }]]);
+  let release = model;
+  const catalog = claudeBindings(profiles, async () => release ? Response.json({
+    has_more:false, last_id:null, data:[{id:release, type:"model", line:"sonnet", lifecycle:"active", created_at:"2026-01-01"}]
+  }) : new Response(null, {status:503}))!;
+  const refresh = () => catalog.refresh(pool, async () => {});
+  const choices = () => store.transaction(db => readCreationChoices(db, {models:[]}));
+  await refresh();
+  await pool.query(`INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume)
+    SELECT $1,'claude',decode(scope,'hex'),$2 FROM birbcrew_ts.claude_availability`, [profile,randomUUID()]);
+  for (const current of [model, "claude-sonnet-2"]) {
+    release = current;
+    await refresh();
+    await pool.query("UPDATE birbcrew_ts.claude_availability SET expires_at=now()");
+    await pool.query(`INSERT INTO birbcrew_ts.creation_leases VALUES('claude',$1,$2,now()+interval '3 minutes')
+      ON CONFLICT(engine,profile) DO UPDATE SET expires_at=excluded.expires_at`, [profile,model]);
+    release = "";
+    await refresh();
+    assert.deepEqual(await choices(), current === model ? [
+      {engine:"claude", profile, label:model+" · Configured", launchMode:"hosted"}
+    ] : []);
+  }
+});
+
+test("refresh rejects a conflicting profile without replacing its binding", async t => {
+  const {pool} = await nativeDatabase(t);
+  const claude = {apiKey:"fixture", model:"claude-sonnet-1", baseUrl:"https://api.anthropic.com"};
+  const name = "anthropic-claude-sonnet-1.v1";
+  const existing = {accountId:"other", codex:{model:"fixture"}};
+  const profiles = new Map<string, MemberProfile>([["base", {accountId:"fixture", claude}], [name, existing]]);
+  const catalog = claudeBindings(profiles, async () => new Response(null,{status:503}))!;
+  await assert.rejects(catalog.refresh(pool, async () => assert.fail("unexpected consumer")), /Conflicting Claude binding/);
+  assert.equal(profiles.get(name), existing);
 });
