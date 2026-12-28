@@ -44,6 +44,7 @@ struct CrewImagesView: View {
     let workspace: CrewWorkspace
     @State private var models: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
     @State private var pageStarts: [String] = []
+    @State private var acceptedID = ""
     @State private var recent: [Components.Schemas.GenerateImageResponse] = []
     let member: Components.Schemas.Member
     @State private var prompt = ""
@@ -65,7 +66,6 @@ struct CrewImagesView: View {
 
     @State private var selected: Components.Schemas.GenerateImageResponse?
     @State private var change = ""
-    @State private var busy = false
     private var generateVaries: Bool {
         guard let action = profile?.actions.generate else { return false }
         return supportsVariation(action.seed?.min, action.seed?.max, action.backendRandomness)
@@ -154,7 +154,7 @@ struct CrewImagesView: View {
                     Button("Retry saved request") { Task { await recover() } }
                 }
                 Button(sources.isEmpty ? "Generate four" : "Edit into four") { Task { await submit() } }
-                    .disabled(!settingsValid || pending || busy || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!settingsValid || pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Section("Recent images") {
                     if !pageStarts.isEmpty {
                         Button("Newer batches") { pageStarts.removeLast(); recent = [] }
@@ -162,7 +162,7 @@ struct CrewImagesView: View {
                     ForEach(recent, id: \.id) { item in
                         if item.slot == 0 {
                             Button("Another four") { Task { await derived(item, iterate: false) } }
-                                .disabled(sending || pending || busy || profile?.state != .ready || !(item.repeatAction == .edit ? editVaries : item.repeatAction == .generate && generateVaries))
+                                .disabled(sending || pending || profile?.state != .ready || !(item.repeatAction == .edit ? editVaries : item.repeatAction == .generate && generateVaries))
                         }
                         Button {
                             Task {
@@ -189,7 +189,7 @@ struct CrewImagesView: View {
                                 if selected?.id == item.id {
                                     TextField("Describe the change", text: $change, axis: .vertical)
                                     Button("Generate four variations") { Task { await derived(item, iterate: true) } }
-                                        .disabled(sending || pending || busy || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        .disabled(sending || pending || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                             } else { Text("This model cannot edit this picture.").font(.caption) }
                             Button("Delete picture", role: .destructive) { Task { do {
@@ -241,15 +241,13 @@ struct CrewImagesView: View {
                 selection = []
             }
             .task { await recover() }
-            .task(id: pageStarts) {
+            .task(id: pageStarts + [acceptedID]) {
                 while !Task.isCancelled {
                     do {
                         let rest = try workspace.imageConnection()
                         models = try await rest.imageModels()
                         let page = try await rest.imageGenerations(member: member.memberId, before: pageStarts.last)
-                        let newest = pageStarts.isEmpty ? page : try await rest.imageGenerations(member: member.memberId)
                         try Task.checkCancellation()
-                        busy = newest.contains { $0.status == .waiting || $0.status == .running || $0.status == .cancelRequested }
                         recent = page
                     } catch { notice = "Unable to refresh images." }
                     do { try await Task.sleep(for: .seconds(3)) } catch { break }
@@ -268,11 +266,15 @@ struct CrewImagesView: View {
             steps = draft.request.settings.steps.map(String.init) ?? ""
             seed = draft.request.settings.seed.map(String.init) ?? ""
             size = sizes.firstIndex { Int($0.width) == draft.request.settings.width && Int($0.height) == draft.request.settings.height } ?? 0
-            pending = draft.pending != false
-            if pending { try await workspace.submitImage(member: member.memberId, nil); pending = false }
+            pending = draft.pending
+            if pending {
+                try await workspace.submitImage(member: member.memberId, nil)
+                pending = false
+                pageStarts = []
+                acceptedID = draft.request.id
+            }
         } catch {
-            pending = (try? await workspace.savedImageDraft(member: member.memberId))?.pending != false
-            notice = "Check history before starting a new picture."
+            await submissionFailed(error)
         }
     }
 
@@ -286,29 +288,41 @@ struct CrewImagesView: View {
             request.parentBatch = item.batchId
             request.selectedCandidate = iterate ? item.id : nil
             try await workspace.submitImage(member: member.memberId, request)
-            busy = true
             pageStarts = []
+            acceptedID = request.id
             selected = nil
             notice = "Four candidates requested."
         } catch {
-            pending = (try? await workspace.savedImageDraft(member: member.memberId))?.pending == true
-            notice = "Unable to confirm the batch request."
+            await submissionFailed(error)
+        }
+    }
+
+    private func submissionFailed(_ error: Error) async {
+        do { pending = try await workspace.savedImageDraft(member: member.memberId)?.pending ?? false }
+        catch { pending = true }
+        switch error {
+        case CrewWorkspace.ImageCapacity.generation: notice = "Image capacity reached. Try again later."
+        case CrewWorkspace.ImageCapacity.upload: notice = "Image upload capacity reached. Try again later."
+        case CrewWorkspace.ImageCapacity.inputs: notice = "Choose fewer or smaller input images."
+        case CrewFailure.invalidInput: notice = "Review the settings before sending again."
+        default: notice = pending ? "Unable to confirm the image request." : "Unable to submit the image request."
         }
     }
 
     private func submit() async {
-        guard !sending, settingsValid, let controls else { notice = "Check the steps and seed."; return }
+        guard !sending, !pending else { return }
+        guard settingsValid, let controls else { notice = "Check the steps and seed."; return }
         sending = true
         defer { sending = false }
         do {
-            try await workspace.submitImage(member: member.memberId, .init(id: UUID().uuidString.lowercased(),
+            let id = UUID().uuidString.lowercased()
+            try await workspace.submitImage(member: member.memberId, .init(id: id,
                 operation: sources.isEmpty ? .generate : .edit, prompt: prompt, settings: .init(width: Int(sizes[size].width), height: Int(sizes[size].height), steps: controls.steps == nil ? nil : Int(steps), seed: controls.seed == nil ? nil : Int(seed)), inputIds: []), images: sources.map(\.data))
-            busy = true
             pageStarts = []
+            acceptedID = id
             notice = "Request accepted."
         } catch {
-            if let saved = try? await workspace.savedImageDraft(member: member.memberId) { pending = saved.pending != false }
-            notice = pending ? "Unable to confirm the image request." : "Review the settings before sending again."
+            await submissionFailed(error)
         }
     }
 }

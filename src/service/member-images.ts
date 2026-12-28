@@ -98,12 +98,14 @@ export async function uploadImage(req:IncomingMessage,auth:DeviceAuth) {
 }
 
 const historyPath = /^\/v1\/members\/([a-f0-9-]{36})\/images(?:\/([a-f0-9-]{36})(?:\/(cancel-batch|content))?)?$/;
-const ownerScope = "s.configured AND (s.shared OR $1=ANY(s.owner_ids))";
+const ownerScope = (owner:string)=>`s.configured AND (s.shared OR ${owner}=ANY(s.owner_ids))`;
 const fresh = "m.seen_at >= clock_timestamp()-interval '90 seconds'";
+
+export const readyImageModel = (owner:string)=>`${ownerScope(owner)} AND ${fresh} AND m.state='ready'`;
 
 export async function availableImageModel(db:PoolClient, owner:string, profile:string) {
   const {rows:[model]}=await db.query(`SELECT m.* FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
-      WHERE m.profile=$2 AND ${ownerScope} AND ${fresh} AND m.state='ready' FOR SHARE OF m,s`,[owner,profile]);
+      WHERE m.profile=$2 AND ${readyImageModel("$1")} FOR SHARE OF m,s`,[owner,profile]);
   return model;
 }
 
@@ -123,7 +125,7 @@ export function resolveSettings(action:z.infer<typeof imageAction>, input:z.infe
 export async function listImageModels(db:PoolClient,owner:string) {
   const {rows}=await db.query(`SELECT m.profile,m.label,CASE WHEN ${fresh} THEN m.state ELSE 'offline' END AS state,
     m.reason,m.actions FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
-    WHERE ${ownerScope} ORDER BY m.label,m.profile`,[owner]);
+    WHERE ${ownerScope("$1")} ORDER BY m.label,m.profile`,[owner]);
   return {models:rows};
 }
 
@@ -141,7 +143,7 @@ export function candidateSeeds(range:{min:number;max:number},requested:number|un
   return used;
 }
 
-async function reserve(db:PoolClient,owner:string,member:string) {
+async function reserve(db:PoolClient,owner:string,incoming:number) {
   // Each owner can reclaim its own completed content once. At the global boundary,
   // other owners' pending work consumes at least its aggregate reserved bytes.
   const {rows:[q]}=await db.query(`WITH totals AS (SELECT owner_id,
@@ -151,11 +153,10 @@ async function reserve(db:PoolClient,owner:string,member:string) {
     SELECT coalesce(sum(pending),0)::int AS pending,
       coalesce(max(pending) FILTER(WHERE owner_id=$1),0)::int AS owned,
       coalesce(sum(greatest(stored,promises)) FILTER(WHERE owner_id<>$1),0)::float8 AS others,
-      coalesce(max(promises) FILTER(WHERE owner_id=$1),0)::float8 AS promised,
-      EXISTS(SELECT FROM birbcrew_ts.image_operations WHERE member_id=$2 AND finished_at IS NULL) AS busy
-    FROM totals`,[owner,member]);
-  if(q.busy || q.pending+4>16 || q.owned+4>4 || q.promised+4*maxBytes>galleryLimits.ownerBytes ||
-      q.others+q.promised+4*maxBytes>galleryLimits.globalBytes)throw capacity();
+      coalesce(max(promises) FILTER(WHERE owner_id=$1),0)::float8 AS promised
+    FROM totals`,[owner]);
+  if(q.pending+incoming>16 || q.owned+incoming>8 || q.promised+incoming*maxBytes>galleryLimits.ownerBytes ||
+      q.others+q.promised+incoming*maxBytes>galleryLimits.globalBytes)throw capacity();
 }
 
 export async function imageRoute(db:PoolClient,owner:string,method:string|undefined,path:string,input:unknown,before?:unknown) {
@@ -218,8 +219,8 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
     const range=desc.seed;
     if(range ? range.max-range.min<3 : !desc.backendRandomness)throw new NativeApiError(409,"selected_model_unavailable");
     const seeds=range?candidateSeeds(range,body.settings.seed,previousSeeds):[];
-    await reserve(db,owner,member);
     const ids=[body.id,randomUUID(),randomUUID(),randomUUID()];
+    await reserve(db,owner,ids.length);
     let result;
     for(const [slot,id] of ids.entries()){
       const {rows:[child]}=await db.query(`INSERT INTO ${table}

@@ -6,7 +6,7 @@ import {z} from "zod";
 import {imageActions} from "@birbcrew/client/contract";
 import {MemberStore} from "./store.ts";
 import {exchange,poll,sources,configureSources,type ImageSource} from "./image-source.ts";
-import {hash,sanitize,admission,availableImageModel,galleryLimits,lockImageCapacity,resolveSettings} from "./member-images.ts";
+import {hash,sanitize,admission,readyImageModel,availableImageModel,galleryLimits,lockImageCapacity,resolveSettings} from "./member-images.ts";
 import {canonical} from "./canonical-json.ts";
 
 const reply=z.object({
@@ -53,6 +53,9 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     const {rows:[op]}=await db.query(`SELECT * FROM ${table} o WHERE source_id=$1 AND (finished_at IS NULL OR ack_pending)
       AND NOT EXISTS(SELECT FROM ${table} busy WHERE busy.source_id=o.source_id AND busy.execution_id<>o.execution_id
         AND busy.finished_at IS NULL AND (busy.send_intent IS NOT NULL OR busy.lease IS NOT NULL))
+      AND (ack_pending OR send_intent IS NOT NULL OR lease IS NOT NULL OR deadline<=clock_timestamp()
+        OR EXISTS(SELECT FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
+          WHERE (m.source_id,m.backend_id,m.model_id)=(o.source_id,o.backend_id,o.model_id) AND ${readyImageModel("o.owner_id")}))
       AND (lease_until IS NULL OR lease_until<clock_timestamp()) ORDER BY (send_intent IS NOT NULL OR lease IS NOT NULL) DESC,
       created_at,batch_id,slot LIMIT 1 FOR UPDATE`,[source.id]);
     if(!op)return;

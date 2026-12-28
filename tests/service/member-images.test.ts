@@ -46,7 +46,7 @@ test("paired image admission authenticates uploads, preserves retry identity and
   assert.equal((await call(history+"?bad=1",a.header)).status,400);
   const source={id:"test",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
     tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
-  let puts=0, digest="";
+  const sent=new Map<string,string>();
   const installation=randomUUID(), picture=await sharp({create:{width:96,height:64,channels:3,background:"red"}}).png().toBuffer();
   const expire=()=>pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now()-interval '1 second'");
   await assert.rejects(dispatch(store,source,async()=>Buffer.from("malformed")));
@@ -54,14 +54,35 @@ test("paired image admission authenticates uploads, preserves retry identity and
   await expire();
   const exchange=async (_source:Parameters<typeof dispatch>[1],method:string,path:string,_headers?:Record<string,string>,bytes?:Buffer)=>{
     if(path.endsWith("/result"))return picture;
-    if(path.endsWith("/ack"))return Buffer.from("{}");
-    if(method==="PUT"){puts++;digest=hash(bytes!);throw Error("lost response");}
+    const id=path.split("/")[3];
+    const digest=sent.get(id);
+    if(path.endsWith("/ack"))return Buffer.from(JSON.stringify({id,installation,generation:1,state:"succeeded",digest}));
+    if(method==="PUT"){
+      assert.ok(!sent.has(id));
+      sent.set(id,hash(bytes!));
+      if(sent.size===1)throw Error("lost response");
+      return Buffer.from("{}");
+    }
     return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,
       ...(digest?{state:"succeeded",digest}:{state:"unknown"})}));
   };
   await assert.rejects(dispatch(store,source,exchange),/lost response/);
+  const queued={...body,id:randomUUID()};
+  assert.equal((await post(history,queued)).status,202);
+  assert.equal((await post(history,{...queued,id:randomUUID()})).status,429);
+  const groups=(await (await call(history,a.header)).json()).generations;
+  assert.deepEqual(groups.map((row:{batchId:string})=>row.batchId),[...Array(4).fill(queued.id),...Array(4).fill(id)]);
+  await Promise.all([dispatch(store,source,exchange),dispatch(store,source,exchange)]);
+  assert.equal(sent.size,1);
   await expire();await dispatch(store,source,exchange);
-  assert.equal(puts,1);
+  assert.equal(sent.size,1);
+  const ordered=(await pool.query("SELECT execution_id FROM birbcrew_ts.image_operations ORDER BY created_at,batch_id,slot")).rows;
+  for(let i=0;i<22;i++){
+    await expire();
+    await dispatch(store,source,exchange);
+  }
+  assert.deepEqual([...sent.keys()],ordered.map(row=>row.execution_id));
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.image_operations WHERE finished_at IS NULL OR ack_pending")).rowCount,0);
   const target=history+"/"+id+"/content";
   assert.equal((await call(target,a.header)).status,200);
   assert.equal((await call(target,b.header)).status,404);
@@ -239,7 +260,19 @@ test("four slots replay together, reroll with new seeds and iterate using the se
   assert.deepEqual(first.map(s=>s.request_id),first[0].candidate_ids);
   assert.equal(first[0].settings.seed,11);
   await assert.rejects(post({...body,prompt:"different"}));
-  await assert.rejects(post({...body,id:randomUUID()}));
+  const contenders=[randomUUID(),randomUUID()];
+  const race=await Promise.allSettled(contenders.map(id=>post({...body,id})));
+  assert.equal(race.filter(result=>result.status==="fulfilled").length,1);
+  for(const [index,result] of race.entries()){
+    if(result.status==="rejected"){
+      assert.equal(result.reason.status,429);
+      assert.equal((await slots(contenders[index])).length,0);
+    }else{
+      assert.equal((await slots(contenders[index])).length,4);
+    }
+  }
+  assert.deepEqual(await post(body),a);
+  await cancel(contenders[race.findIndex(result=>result.status==="fulfilled")]);
   const selected=first[2], png=await sharp({create:{...settings,channels:3,background:"red"}}).png().toBuffer();
   await pool.query("UPDATE birbcrew_ts.image_operations SET state='succeeded',content=$2,digest=$3,reserved=0,finished_at=now() WHERE request_id=$1",
     [selected.request_id,png,hash(png)]);
