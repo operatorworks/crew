@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, ImageStat
 import yaml
 
 from components import REGISTRY
+from context_failure import comfy_failure, publish
 from workflows import graph_for
 
 LIMIT = 8 << 20
@@ -70,12 +71,16 @@ def execute(probe=False):
             deadline = time.monotonic() + 580
             for _ in range(180):
                 if server.poll() is not None:
+                    if server.returncode and comfy_failure(STATE / 'backend.log'):
+                        publish(STATE, 'comfy_startup')
                     raise RuntimeError('backend failed to start')
                 try:
                     fetch('/system_stats')
                     break
                 except OSError:
                     time.sleep(0.5)
+            else:
+                raise TimeoutError('backend readiness timeout')
             for node in graph.values():
                 kind = node['class_type']
                 info = json.loads(fetch('/object_info/'+kind))[kind]['input']
@@ -91,6 +96,7 @@ def execute(probe=False):
             if probe:
                 print(json.dumps({'workflow':'validated','nodes':len(graph)}),flush=True)
                 return
+            (STATE / 'submitted').touch(exist_ok=False)
             handle = json.loads(fetch('/prompt', {'prompt':graph}))['prompt_id']
             (STATE / 'handle').write_text(handle)
             while time.monotonic() < deadline:

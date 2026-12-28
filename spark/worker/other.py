@@ -5,6 +5,7 @@ import subprocess
 import time
 import urllib.request
 
+from context_failure import driver_failure, publish
 from components import REGISTRY
 
 STATE=Path('/state')
@@ -13,10 +14,20 @@ STATE=Path('/state')
 def flux(r):
     import torch
     from diffusers import FluxPipeline
+    try:
+        torch.cuda.init()
+        torch.cuda.mem_get_info()
+    except RuntimeError as error:
+        if isinstance(error, torch.cuda.OutOfMemoryError) or driver_failure(str(error).encode()):
+            publish(STATE, 'flux_context')
+        raise
+    (STATE / 'submitted').touch(exist_ok=False)
     pipe=FluxPipeline.from_pretrained('/weights/aoxo/flux.1dev-abliteratedv2',
                                       torch_dtype=torch.float16,local_files_only=True).to('cuda')
     result=pipe(r['prompt'],width=r['size'],height=r['size'],num_inference_steps=r['steps'],
                 guidance_scale=3.5,generator=torch.Generator('cuda').manual_seed(r['seed'])).images[0]
+    if result.size != (r['size'], r['size']):
+        raise ValueError('unexpected image dimensions')
     result.save(STATE/'result.png',format='PNG')
 
 
