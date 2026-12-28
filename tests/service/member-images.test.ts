@@ -47,6 +47,7 @@ test("paired image admission authenticates uploads, preserves retry identity and
   const source={id:"test",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
     tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
   const sent=new Map<string,string>();
+  let remoteState="running";
   const installation=randomUUID(), picture=await sharp({create:{width:96,height:64,channels:3,background:"red"}}).png().toBuffer();
   const expire=()=>pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now()-interval '1 second'");
   await assert.rejects(dispatch(store,source,async()=>Buffer.from("malformed")));
@@ -64,9 +65,11 @@ test("paired image admission authenticates uploads, preserves retry identity and
       return Buffer.from("{}");
     }
     return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,
-      ...(digest?{state:"succeeded",digest}:{state:"unknown"})}));
+      ...(digest?{state:remoteState,digest}:{state:"unknown"})}));
   };
   await assert.rejects(dispatch(store,source,exchange),/lost response/);
+  await expire(); await dispatch(store,source,exchange);
+  assert.equal((await pool.query("SELECT state FROM birbcrew_ts.image_operations WHERE request_id=$1",[id])).rows[0].state,"running");
   const queued={...body,id:randomUUID()};
   assert.equal((await post(history,queued)).status,202);
   assert.equal((await post(history,{...queued,id:randomUUID()})).status,429);
@@ -74,6 +77,7 @@ test("paired image admission authenticates uploads, preserves retry identity and
   assert.deepEqual(groups.map((row:{batchId:string})=>row.batchId),[...Array(4).fill(queued.id),...Array(4).fill(id)]);
   await Promise.all([dispatch(store,source,exchange),dispatch(store,source,exchange)]);
   assert.equal(sent.size,1);
+  remoteState="succeeded";
   await expire();await dispatch(store,source,exchange);
   assert.equal(sent.size,1);
   const ordered=(await pool.query("SELECT execution_id FROM birbcrew_ts.image_operations ORDER BY created_at,batch_id,slot")).rows;
