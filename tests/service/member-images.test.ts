@@ -169,6 +169,7 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
       {method:body?"POST":"GET",headers:{authorization},body:body?JSON.stringify(body):undefined});
     const engines=["codex","claude","opencode","cursor","pi"];
     for(const engine of engines) {
+      await pool.query("INSERT INTO birbcrew_ts.creation_leases VALUES($1,'shared.v1','configured model',now()+interval '1 minute')",[engine]);
       await pool.query(`INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume)
         VALUES('shared.v1',$1,decode(repeat('00',32),'hex'),$2)`,[engine,["codex","claude"].includes(engine)?randomUUID():null]);
     }
@@ -180,12 +181,15 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
       headers:{authorization:owner.header,prefer:"include-registered-profiles"}
     })).json();
     assert.deepEqual(catalog.registeredProfiles.map((p:{engine:string})=>p.engine),engines.toSorted());
+    assert.deepEqual(catalog.creationChoices.map((p:{engine:string})=>p.engine),engines.toSorted());
     for(const engine of engines) {
       const body={engine,profile:"shared.v1",requestId:randomUUID()};
       const first=await call("members",body);assert.equal(first.status,201);
       const member=await first.json();assert.equal(member.engine,engine);
       assert.deepEqual(await (await call("members",body)).json(),member);
     }
+    await pool.query("UPDATE birbcrew_ts.creation_leases SET expires_at=now() WHERE engine='claude'");
+    assert.equal((await call("members",{engine:"claude",profile:"shared.v1",requestId:randomUUID()})).status,409);
     assert.equal((await call("members",{engine:"claude",profile:"unknown",requestId:randomUUID()})).status,409);
     assert.equal((await (await call("members")).json()).members.length,engines.length+1);
     assert.deepEqual((await (await call("members",undefined,stranger.header)).json()).members,[]);

@@ -42,13 +42,14 @@ async function main() {
       const { runMemberWorker } = await import("./worker.ts");
       const { registerProfiles } = await import("./deployment.ts");
       const { controlPoolBounds } = await import("./delegation-control.ts");
-      const { profiles, close } = await import(pathToFileURL(resolve(configPath)).href);
+      const { profiles, close, discovery } = await import(pathToFileURL(resolve(configPath)).href);
       const controlPool = new Pool({ connectionString: url, max: 2, ...controlPoolBounds });
       try {
         await mkdir(stateDir, { recursive: true, mode: 0o700 });
         stateDir = await realpath(stateDir);
+        await discovery?.restore(pool);
         await registerProfiles(pool, profiles, stateDir);
-        await runMemberWorker({ store, temporal, profiles, configPath: resolve(configPath), stateDir, heartbeat, controlPool });
+        await runMemberWorker({ store, temporal, profiles, discovery, configPath: resolve(configPath), stateDir, heartbeat, controlPool });
       } finally {
         try { await controlPool.end(); }
         finally {

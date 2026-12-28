@@ -73,6 +73,10 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.unauthenticated
         }
         guard response.status.code == success else {
+            if operationID == "createMember", response.status.code == 409, let responseBody,
+               let bytes = try? await Data(collecting: responseBody, upTo: 4096),
+               let fields = try? JSONDecoder().decode([String: String].self, from: bytes),
+               fields["error"] == "selected_model_unavailable" { throw CrewFailure.selectedModelUnavailable }
             if operationID == "generateImage" || operationID == "uploadImage" {
                 guard let responseBody,
                       let bytes = try? await Data(collecting: responseBody, upTo: 4096),

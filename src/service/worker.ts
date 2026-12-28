@@ -2,6 +2,8 @@ import { contentErasureActivities, textLocationCleanupActivity } from "./content
 import { textStateLocation } from "./text-state-location.ts";
 import { textCleanupQueue } from "./queues.ts";
 import { startContentErasureReconciliation } from "./content-erasure-reconciliation.ts";
+import type { claudeBindings } from "./claude-catalog.ts";
+import { registerProfiles } from "./deployment.ts";
 import { Pool } from "pg";
 import { progressActivity } from "./progress-activity.ts";
 import { cancelLive, decideLiveActivity } from "./codex-calls.ts";
@@ -87,9 +89,9 @@ export function memberQueueActivities(store: MemberStore, erasureStore: MemberSt
     expireApproval: expiryActivity(store) };
 }
 
-export async function runMemberWorker({ store, temporal, profiles, configPath, stateDir, heartbeat, controlPool }: {
+export async function runMemberWorker({ store, temporal, profiles, discovery, configPath, stateDir, heartbeat, controlPool }: {
   store: MemberStore; temporal: TemporalSettings; profiles: ReadonlyMap<string, MemberProfile>;
-  configPath: string; stateDir: string; heartbeat?: string; controlPool: Pool;
+  discovery?: ReturnType<typeof claudeBindings>; configPath: string; stateDir: string; heartbeat?: string; controlPool: Pool;
 }) {
   await mkdir(stateDir,{recursive:true,mode:0o700});
   stateDir=await realpath(stateDir);
@@ -101,11 +103,14 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
   const workers: Worker[] = [];
   const running: Promise<void>[] = [];
   let connection: NativeConnection | undefined;
-  let supervisor;
+  let supervisor: Awaited<ReturnType<typeof startSupervisor>> | undefined;
   let clientConnection: Connection | undefined;
   let reconciler: ReturnType<typeof startDelegationReconciliation> | undefined;
   let erasureReconciler: ReturnType<typeof startContentErasureReconciliation> | undefined;
   let beats: ReturnType<typeof setInterval> | undefined;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingRefresh: Promise<void> | undefined;
+  let stopRefresh: (() => void) | undefined;
   const serve = (worker: Worker) => {
     workers.push(worker);
     const run = worker.run();
@@ -128,15 +133,49 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
         activities:{cleanTextLocation:textLocationCleanupActivity(erasureStore,stateDir,locationId,engine)} }));
     }
     supervisor = await startSupervisor(configPath, stateDir);
+    const consumers: { engine: string; profile: string; label: string; worker: Worker }[] = [];
     for (const [profile, engines] of profiles) {
       for (const engine of engineSchema.options) {
         if (!engines[engine]) continue;
         const activities = memberActivities(store, supervisor, profiles, stateDir, engine);
-        serve(await Worker.create({
+        const worker = await Worker.create({
           connection, namespace, activities, taskQueue: activityQueue(engine, profile),
           ...(engine === "codex" && { maxConcurrentActivityTaskExecutions: 2 }),
-        }));
+        });
+        serve(worker);
+        const label = engine === "pi" ? engines.pi?.model.id : engines[engine]?.model;
+        consumers.push({ engine, profile, label: label ?? profile, worker });
       }
+    }
+    const prepared = new Set(profiles.keys());
+    let stopping = false;
+    const refresh = async () => {
+      try { await discovery?.refresh(store.pool, async names => {
+        for (const name of names) {
+          if (prepared.has(name) || stopping) continue;
+          const binding = profiles.get(name)!;
+          await registerProfiles(store.pool, new Map([[name, binding]]), stateDir);
+          const worker = await Worker.create({ connection, namespace, activities: memberActivities(store, supervisor!, profiles, stateDir, "claude"),
+            taskQueue: activityQueue("claude", name) });
+          serve(worker);
+          consumers.push({engine:"claude",profile:name,label:binding.claude!.model,worker});
+          prepared.add(name);
+          void running[running.length - 1].finally(() => prepared.delete(name)).catch(() => {});
+        }
+      }); } catch { console.error("Claude catalog refresh unavailable"); }
+      const ready = consumers.filter(c => c.worker.getState() === "RUNNING");
+      await store.pool.query(`INSERT INTO birbcrew_ts.creation_leases(engine,profile,label,expires_at)
+        SELECT engine,profile,label,now()+interval '3 minutes' FROM unnest($1::text[],$2::text[],$3::text[]) t(engine,profile,label)
+        ON CONFLICT(engine,profile) DO UPDATE SET label=excluded.label,expires_at=excluded.expires_at`,
+        [ready.map(c=>c.engine),ready.map(c=>c.profile),ready.map(c=>c.label)]);
+    };
+    {
+      const tick = async () => {
+        try { await refresh(); } catch { console.error("Creation leases unavailable"); }
+        if (!stopping) refreshTimer = setTimeout(() => { pendingRefresh = tick(); }, 60000);
+      };
+      stopRefresh = () => { stopping = true; clearTimeout(refreshTimer); };
+      pendingRefresh = tick();
     }
     if (workers.length === 1) throw new Error("No member engines configured");
     reconciler = startDelegationReconciliation(control, controlPool);
@@ -152,6 +191,8 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
     beats = heartbeat === undefined ? undefined : setInterval(beat, 5000);
     await Promise.race([Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
   } finally {
+    stopRefresh?.();
+    await pendingRefresh;
     clearInterval(beats);
     const settled = Promise.all([reconciler?.stop(),erasureReconciler?.stop()]);
     try {

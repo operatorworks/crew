@@ -17,6 +17,13 @@ import { availableImageModel } from "./member-images.ts";
 export const phoneProfilesSql = `SELECT engine,name,request_text_bytes FROM birbcrew_ts.profiles
   WHERE protected_tool IS NULL AND human_tool IS NULL AND NOT delegate_task`;
 
+export const creationProfilesSql = `SELECT l.label,p.engine,p.name,encode(p.account_digest,'hex') AS scope FROM birbcrew_ts.profiles p
+  JOIN birbcrew_ts.creation_leases l ON l.engine=p.engine AND l.profile=p.name AND l.expires_at>now()
+  LEFT JOIN birbcrew_ts.claude_availability a ON p.engine='claude' AND a.scope=encode(p.account_digest,'hex')
+  WHERE p.protected_tool IS NULL AND p.human_tool IS NULL AND NOT p.delegate_task
+    AND (CASE WHEN a.scope IS NOT NULL THEN p.name=ANY(a.profiles) AND a.expires_at>now()
+         ELSE p.engine <> 'claude' OR p.name NOT LIKE 'discovered-%' END)`;
+
 export class NativeAgents {
   private readonly store:MemberStore;
   constructor(store:MemberStore) {this.store=store;}
@@ -46,27 +53,33 @@ export class NativeAgents {
     const replay=await db.query("SELECT 1 FROM birbcrew_ts.agent_creation_receipts WHERE owner_id=$1 AND request_id=$2",[actor.ownerId,value.requestId]);
     // Lost acknowledgments remain recoverable if the chosen model later becomes
     // unavailable. The store verifies the entire original creation payload.
+    let coding = false;
     if(!replay.rowCount) {
       const selected=(await readModelCatalog(db)).models.find(model=>model.profileId===value.profile);
       const available = selected?.engine === value.engine
         ? selected.readiness === "ready"
-        : (await db.query(`SELECT 1 FROM (${phoneProfilesSql}) p WHERE engine=$1 AND name=$2`, [value.engine,value.profile])).rowCount;
+        : (await db.query(`SELECT 1 FROM (${creationProfilesSql}) p WHERE engine=$1 AND name=$2`, [value.engine,value.profile])).rowCount;
+      coding = selected?.engine === value.engine;
       if(!available)throw new NativeApiError(409,"selected_model_unavailable");
     }
-    return memberSchema.parse(await this.store.spawnWithin(db,{...value,engine:value.engine,ownerId:actor.ownerId}));
+    const member = await this.store.spawnWithin(db,{...value,engine:value.engine,ownerId:actor.ownerId});
+    if (coding) await db.query("UPDATE birbcrew_ts.agent_creation_receipts SET coding=true WHERE owner_id=$1 AND request_id=$2",[actor.ownerId,value.requestId]);
+    return memberSchema.parse(member);
   }
   async list(db:PoolClient,actor:DeviceActor,input:unknown) {
     const {limit=100,after}=listMembersSchema.parse(input),position=after===undefined ? null : z.uuid().parse(after);
     const {rows}=await db.query(`SELECT m.member_id AS "memberId",m.engine,m.profile,m.child_target_consent AS consent,
+      CASE WHEN m.engine='image' THEN 'image' WHEN r.coding THEN 'coding' ELSE 'hosted' END AS "launchMode",
       p.request_text_bytes AS "requestTextBytes",p.child_target_seal AS seal,p.child_target_active AS active,a.display_name AS "displayName",
       CASE WHEN i.member_id IS NOT NULL THEN ${instructionsSummarySql} END AS instructions,
       (SELECT array_agg(pack_id::text ORDER BY position) FROM birbcrew_ts.member_instruction_packs packs
         WHERE packs.owner_id=m.owner_id AND packs.member_id=m.member_id) AS packs
       FROM birbcrew_ts.members m LEFT JOIN birbcrew_ts.profiles p ON p.engine=m.engine AND p.name=m.profile
+      LEFT JOIN birbcrew_ts.agent_creation_receipts r ON r.owner_id=m.owner_id AND r.request_id=m.spawn_request_id
       LEFT JOIN birbcrew_ts.agent_metadata a ON a.owner_id=m.owner_id AND a.member_id=m.member_id
       LEFT JOIN birbcrew_ts.member_instructions i ON i.owner_id=m.owner_id AND i.member_id=m.member_id
       WHERE m.owner_id=$1 AND ($2::uuid IS NULL OR m.member_id>$2) ORDER BY m.member_id LIMIT $3`,[actor.ownerId,position,limit+1]);
-    const members=rows.slice(0,limit).map(row=>memberSchema.parse({memberId:row.memberId,engine:row.engine,profile:row.profile,
+    const members=rows.slice(0,limit).map(row=>memberSchema.parse({memberId:row.memberId,engine:row.engine,profile:row.profile,launchMode:row.launchMode,
       ...(isTextEngine(row.engine) ? {requestTextBytes:effectiveRequestTextBytes(row.requestTextBytes === null ? undefined : {request_text_bytes:row.requestTextBytes})} : {}),
       ...(row.displayName===null ? {} : {displayName:row.displayName}),...(row.instructions===null ? {} : {instructions:row.instructions}),
       ...(row.packs===null ? {} : {instructionPacks:row.packs}),...(row.engine==="pi" ? {subagents:memberSubagents("pi",row.consent,row.seal,row.active)} : {})}));

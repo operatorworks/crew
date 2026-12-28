@@ -470,6 +470,7 @@ export const memberSubagentsSchema = z.strictObject({
   })),
 });
 export const memberSchema = z.object({
+  launchMode: z.enum(["hosted","coding","image"]).optional(),
   displayName: utf8Text(200).min(1).optional(),
   memberId: z.uuid(),
   engine: memberEngineSchema,

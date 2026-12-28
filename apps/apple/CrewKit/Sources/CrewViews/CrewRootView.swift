@@ -84,7 +84,7 @@ public struct CrewRootView: View {
                 Button("All agents") { selectedAgent = nil; hostedMember = nil; imageMember = nil }
                 ForEach(workspace.members, id: \.memberId) { member in
                     Button { selectedAgent = member.memberId
-                        hostedMember = workspace.registeredProfiles.contains { $0.engine.rawValue == member.engine.rawValue && $0.profile == member.profile } ? member : nil
+                        hostedMember = member.launchMode == .hosted ? member : nil
                         imageMember = member.engine == .image ? member : nil; selectedJob = nil } label: {
                         VStack(alignment: .leading) {
                             Text(verbatim: member.displayName ?? "Agent")

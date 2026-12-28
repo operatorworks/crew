@@ -200,6 +200,7 @@ async function run(command: Command) {
       finished = true;
     }
   });
+  if (initModel !== command.model) throw new Error("Claude model identity mismatch");
   const usage = claudeUsage(queryResult, initModel);
   await exited;
   if (!finished || !binding || binding.unsupportedPendingTools?.length || resultCount !== Number(!!command.continuation)) throw new ClaudeTurnError("Claude turn did not settle");

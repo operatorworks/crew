@@ -35,9 +35,13 @@ private struct PreviewArchive: Sendable {
         let timestamp = "2026-12-01T12:00:00.000Z"
         var output: [String: Data] = ["job": snapshotData]
         output["listJobs"] = try JSONSerialization.data(withJSONObject: ["jobs": [job], "next": NSNull()])
-        output["listMembers"] = try JSONSerialization.data(withJSONObject: ["apiVersion": "1", "members": [["memberId": memberID, "displayName": "Fixture agent", "engine": "pi", "profile": profile]], "next": NSNull()])
+        output["listMembers"] = try JSONSerialization.data(withJSONObject: ["apiVersion": "1", "members": [["memberId": memberID, "displayName": "Fixture agent", "launchMode": "coding", "engine": "pi", "profile": profile]], "next": NSNull()])
         output["listDevices"] = try JSONSerialization.data(withJSONObject: ["devices": [["deviceId": deviceID, "name": "Preview device", "platform": "ios", "createdAt": timestamp, "lastSeenAt": timestamp, "revokedAt": NSNull()]]])
-        output["listModels"] = try JSONSerialization.data(withJSONObject: ["models": [["profileId": profile, "engine": "pi", "provider": "opencode-go", "modelId": "glm-5.3", "descriptorDigest": String(repeating: "b", count: 64), "protocol": "openai-completions", "readiness": "ready", "checkedAt": timestamp]]])
+        let families = ["Fable", "Opus", "Sonnet", "Haiku"].map { ["label": $0, "launchMode": "hosted", "engine": "claude", "profile": "fixture-" + $0.lowercased()] }
+        output["listImageModels"] = try JSONSerialization.data(withJSONObject: ["models": ["a","b"].map {
+            ["profile": "image-" + String(repeating: $0, count: 64), "label": "Fixture image", "state": "ready", "reason": NSNull(), "actions": [:]] as [String: Any]
+        }])
+        output["listModels"] = try JSONSerialization.data(withJSONObject: ["creationChoices": families, "models": [["profileId": profile, "engine": "pi", "provider": "opencode-go", "modelId": "glm-5.3", "descriptorDigest": String(repeating: "b", count: 64), "protocol": "openai-completions", "readiness": "ready", "checkedAt": timestamp]]])
         output["jobHistory"] = Data("{\"events\":[],\"next\":null}".utf8)
         if let notifications = root["notifications"] { output["notificationInbox"] = try JSONSerialization.data(withJSONObject: notifications) }
         var files: [String: Data] = [:]

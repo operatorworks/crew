@@ -6,3 +6,5 @@ import { loadLiveProfiles } from "./live-profiles.ts";
  * startup. A Codex subscription's sign-in is read on every turn.
  */
 export const profiles = await loadLiveProfiles(process.env);
+
+export const discovery = (await import("./claude-catalog.ts")).claudeBindings(profiles);

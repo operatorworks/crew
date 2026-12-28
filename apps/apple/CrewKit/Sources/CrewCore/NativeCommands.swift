@@ -15,7 +15,12 @@ public actor NativeCommands {
         do { entry = try await journal.beginExplicitDispatch(commandID: commandID) }
         catch let failure as CrewFailure { throw failure }
         catch { throw CrewFailure.unavailable }
-        let receipt = try await rest.dispatch(entry, deviceID: journal.deviceID)
+        let receipt: JournalAcknowledgement
+        do { receipt = try await rest.dispatch(entry, deviceID: journal.deviceID) }
+        catch CrewFailure.selectedModelUnavailable {
+            try await journal.removeRejectedCreation(commandID: commandID)
+            throw CrewFailure.selectedModelUnavailable
+        }
         do { try await journal.acknowledge(receipt, commandID: commandID) }
         catch { throw CrewFailure.unknownOutcome }
         return receipt

@@ -97,6 +97,7 @@ async function run(command:Command) {
     if (event.type==="RUN_FINISHED") {const done=terminal.parse(event);pendingIds=done.outcome?.pendingToolCallIds;queryResult=done.result;finished=true;}
   });
   // As on the member lane (claude-worker.ts): this one query's main-loop usage, and the model its CLI started with.
+  if (initModel !== command.model) throw new Error("Claude model identity mismatch");
   const usage=claudeUsage(queryResult,initModel);
   await exited;
   if (!finished || !binding || binding.unsupportedPendingTools?.length || resultCount!==Number(!!command.continuation)) throw new Error("Claude run did not settle");

@@ -11,6 +11,7 @@ import OpenAPIRuntime
     public private(set) var pendingDeviceName: String?
     public private(set) var devices: [Components.Schemas.Device] = []
     public private(set) var imageModels: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
+    public private(set) var creationChoices: Components.Schemas.ListModelsResponse.CreationChoicesPayload = []
     public private(set) var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload = []
     public private(set) var models: [Components.Schemas.QualifiedModel] = []
     public private(set) var members: [Components.Schemas.Member] = []
@@ -262,10 +263,11 @@ import OpenAPIRuntime
             let fetchedDevices = try await rest.devices(), fetchedModels = try await rest.modelCatalog()
             guard generation == expected else { return }
             devices = fetchedDevices; models = fetchedModels.models
+            creationChoices = fetchedModels.creationChoices ?? []
             registeredProfiles = (fetchedModels.registeredProfiles ?? []).filter { entry in
                 !fetchedModels.models.contains { $0.engine.rawValue == entry.engine.rawValue && $0.profileId == entry.profile }
             }
-        } catch { guard generation == expected else { return }; report(error, expected: expected) }
+        } catch { guard generation == expected else { return }; models = []; creationChoices = []; registeredProfiles = []; report(error, expected: expected) }
         do {
             let choices = try await rest.imageModels()
             guard generation == expected else { return }
@@ -282,7 +284,20 @@ import OpenAPIRuntime
         guard generation == expected else { return }
         if stored == nil { clearPrivateImageDrafts(); clearConnection(); phase = .pairing }
     }
-    public func createAgent(name: String, instructions: String, profile: String, registeredEngine: String? = nil) async -> CreationSubmission {
+    public enum AgentChoice: Hashable {
+        case hosted(engine: String, profile: String)
+        case coding(profile: String)
+        case image(profile: String)
+
+        public var harness: String {
+            switch self {
+            case let .hosted(engine, _): return engine
+            case .coding: return "pi"
+            case .image: return "image"
+            }
+        }
+    }
+    public func createAgent(name: String, instructions: String, choice: AgentChoice) async -> CreationSubmission {
         guard !busy, let journal, let commands else { return .invalid }
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
@@ -290,27 +305,35 @@ import OpenAPIRuntime
         do {
             let entry: JournalEntry
             let id = UUID().uuidString.lowercased()
-            if let registeredEngine {
-                guard registeredProfiles.contains(where: { $0.engine.rawValue == registeredEngine && $0.profile == profile }),
+            switch choice {
+            case let .hosted(registeredEngine, profile):
+                guard creationChoices.contains(where: { $0.launchMode == .hosted && $0.engine.rawValue == registeredEngine && $0.profile == profile }),
                       let engine = Components.Schemas.CreateMember.EnginePayload(rawValue: registeredEngine) else { return .invalid }
                 entry = try await journal.prepareMember(requestID: id, displayName: name, profile: profile, engine: engine, instructions: instructions.isEmpty ? nil : instructions)
-            } else if imageModels.contains(where: { $0.profile == profile && $0.state == .ready }) {
+            case let .image(profile):
+                guard imageModels.contains(where: { $0.profile == profile && $0.state == .ready }) else { return .invalid }
                 entry = try await journal.prepareImageMember(requestID: id, displayName: name, profile: profile)
-            } else if let model = models.first(where: { $0.profileId == profile && $0.readiness == .ready }) {
+            case let .coding(profile):
+                guard let model = models.first(where: { $0.profileId == profile && $0.readiness == .ready }) else { return .invalid }
                 entry = try await journal.prepareAgent(requestID: id, displayName: name, instructions: instructions.isEmpty ? nil : instructions, model: model)
-            } else { return .invalid }
+            }
             savedID = entry.commandID
             guard case .agent(let member) = try await commands.sendExplicitly(commandID: entry.commandID) else { throw CrewFailure.invalidResponse }
             guard generation == expected else { return .invalid }
             await refresh()
             return .confirmed(resourceID: member.memberId)
+        } catch CrewFailure.selectedModelUnavailable {
+            guard generation == expected else { return .invalid }
+            await refresh()
+            report(CrewFailure.selectedModelUnavailable, expected: expected)
+            return .invalid
         } catch { if generation == expected { report(error, expected: expected) } }
         await loadRequests()
         return savedID.map { .saved(commandID: $0) } ?? .invalid
     }
     public func createJob(memberID: String, text: String) async -> CreationSubmission {
         guard !busy, let journal, let commands,
-              let member = members.first(where: { $0.memberId == memberID && $0.engine == .pi }),
+              let member = members.first(where: { $0.memberId == memberID && $0.launchMode == .coding }),
               models.contains(where: { $0.profileId == member.profile && $0.readiness == .ready }) else { return .invalid }
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
@@ -508,6 +531,6 @@ import OpenAPIRuntime
     }
     private func clearConnection() {
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
-        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
+        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; creationChoices = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
     }
 }

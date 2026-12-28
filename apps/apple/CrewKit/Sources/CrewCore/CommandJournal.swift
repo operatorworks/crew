@@ -246,6 +246,11 @@ public actor CommandJournal {
             try replace(next)
         }
     }
+    func removeRejectedCreation(commandID: String) throws {
+        guard let entry = entries.first(where: { $0.commandID == commandID }),
+              case .createAgent = entry.target, entry.phase == .dispatchedUnknown else { throw CrewFailure.conflict }
+        try replace(entries.filter { $0.commandID != commandID })
+    }
     public func discardUnsent(commandID: String) throws {
         guard let entry = entries.first(where: { $0.commandID == commandID }) else { return }
         guard entry.phase == .draft else { throw CrewFailure.conflict }

@@ -8,31 +8,64 @@ struct CrewAgentForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var instructions = ""
-    @State private var profile = ""
-    private var registered: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload? {
-        workspace.registeredProfiles.first { $0.engine.rawValue + ":" + $0.profile == profile }
+    private typealias Choice = CrewWorkspace.AgentChoice
+    private struct Row: Hashable {
+        let choice: Choice
+        let label: String
+        let ready: Bool
     }
+    @State private var harness = ""
+    @State private var selection: Choice?
+    private var rows: [Row] {
+        var result = workspace.models.map {
+            Row(choice: .coding(profile: $0.profileId), label: $0.modelId.rawValue + " · Coding", ready: $0.readiness == .ready)
+        }
+        result += workspace.creationChoices.filter { $0.launchMode == .hosted }.map {
+            Row(choice: .hosted(engine: $0.engine.rawValue, profile: $0.profile), label: $0.label, ready: true)
+        }
+        let duplicates = Dictionary(grouping: workspace.imageModels, by: \.label)
+        result += workspace.imageModels.map {
+            let model = $0
+            let peers = duplicates[model.label] ?? []
+            var length = 6
+            while peers.contains(where: { $0.profile != model.profile && $0.profile.suffix(length) == model.profile.suffix(length) }) { length += 1 }
+            let label = peers.count > 1 ? model.label + " · " + String(model.profile.suffix(length)) : model.label
+            return Row(choice: .image(profile: $0.profile), label: $0.state == .ready ? label : label + " · " + ($0.reason ?? $0.state.rawValue), ready: $0.state == .ready)
+        }
+        return result
+    }
+    private var harnesses: [String] { Set(rows.map { $0.choice.harness }).sorted() }
+    private var visible: [Row] { rows.filter { $0.choice.harness == harness } }
     private var supportsInstructions: Bool {
-        if let registered { return ContractValidation.acceptsInstructions(engine: registered.engine.rawValue) }
-        return workspace.models.contains { $0.profileId == profile }
+        guard let selection else { return false }
+        switch selection {
+        case .coding: return true
+        case .image: return false
+        case let .hosted(engine, _): return ContractValidation.acceptsInstructions(engine: engine)
+        }
+    }
+    private func reconcile() {
+        if !harnesses.contains(harness) { harness = harnesses.count == 1 ? harnesses[0] : "" }
+        let ready = visible.filter(\.ready)
+        if !ready.contains(where: { $0.choice == selection }) { selection = ready.count == 1 ? ready[0].choice : nil }
     }
     var body: some View {
         NavigationStack {
             Form {
                 TextField("Agent name", text: $name).accessibilityIdentifier("agent-name")
-                Picker("Model", selection: $profile) {
-                    Text("Choose a model").tag("")
-                    ForEach(workspace.models.filter { $0.readiness == .ready }, id: \.profileId) { model in
-                        Text(verbatim: model.modelId.rawValue).tag(model.profileId)
-                    }
-                    ForEach(workspace.registeredProfiles, id: \.self) { entry in
-                        Text(verbatim: entry.engine.rawValue + " · " + entry.profile).tag(entry.engine.rawValue + ":" + entry.profile)
-                    }
-                    ForEach(workspace.imageModels, id: \.profile) { model in
-                        Text(verbatim: model.state == .ready ? model.label : model.label + " · " + (model.reason ?? model.state.rawValue))
-                            .tag(model.profile)
+                Picker("Harness", selection: $harness) {
+                    Text("Choose a harness").tag("")
+                    ForEach(harnesses, id: \.self) { value in
+                        Text(["image": "Image generation", "opencode": "OpenCode", "codex": "Codex"][value] ?? value.capitalized).tag(value)
                     }
                 }
+                .accessibilityIdentifier("agent-harness")
+                Picker("Model", selection: $selection) {
+                    Text("Choose a model").tag(nil as Choice?)
+                    ForEach(visible, id: \.choice) { row in
+                        Text(verbatim: row.label).tag(Optional(row.choice)).disabled(!row.ready)
+                    }
+                }.disabled(harness.isEmpty).accessibilityIdentifier("agent-model")
                 if workspace.registeredProfiles.isEmpty && workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
                 if workspace.imageModels.isEmpty { Text("No image source available.") }
                 if supportsInstructions { Section("Instructions") {
@@ -47,17 +80,15 @@ struct CrewAgentForm: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") { Task {
-                        let result = await workspace.createAgent(name: name, instructions: supportsInstructions ? instructions : "", profile: registered?.profile ?? profile, registeredEngine: registered?.engine.rawValue)
+                        guard let selection, selection.harness == harness else { return }
+                        let result = await workspace.createAgent(name: name, instructions: supportsInstructions ? instructions : "", choice: selection)
                         if result != .invalid { dismiss() }
                     } }
-                        .disabled(workspace.busy || name.isEmpty || (registered == nil && !workspace.models.contains { $0.profileId == profile && $0.readiness == .ready } && !workspace.imageModels.contains { $0.profile == profile && $0.state == .ready })).accessibilityIdentifier("confirm-create-agent")
+                        .disabled(workspace.busy || name.isEmpty || !visible.contains { $0.choice == selection && $0.ready }).accessibilityIdentifier("confirm-create-agent")
                 }
             }
-            .task {
-                if let model = workspace.models.first(where: { $0.readiness == .ready }) { profile = model.profileId }
-                else if let entry = workspace.registeredProfiles.first { profile = entry.engine.rawValue + ":" + entry.profile }
-                else { profile = workspace.imageModels.first(where: { $0.state == .ready })?.profile ?? "" }
-            }
+            .onChange(of: harness) { _, _ in reconcile() }
+            .onChange(of: rows, initial: true) { _, _ in reconcile() }
         }.frame(idealWidth: 520, idealHeight: 600)
     }
 }
@@ -68,7 +99,7 @@ struct CrewJobForm: View {
     @State private var member = ""
     @State private var text = ""
     private var available: [Components.Schemas.Member] {
-        workspace.members.filter { member in member.engine == .pi && workspace.models.contains { $0.profileId == member.profile && $0.engine == .pi && $0.readiness == .ready } }
+        workspace.members.filter { member in member.launchMode == .coding && workspace.models.contains { $0.profileId == member.profile && $0.engine == .pi && $0.readiness == .ready } }
     }
     var body: some View {
         NavigationStack {

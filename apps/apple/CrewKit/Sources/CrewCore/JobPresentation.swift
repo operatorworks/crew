@@ -101,6 +101,7 @@ public enum JobPresentation {
     public static func failure(_ error: any Error) -> String {
         guard let error = error as? CrewFailure else { return "Unable to complete this action. Try again when connected." }
         switch error {
+        case .selectedModelUnavailable: return "The selected model is unavailable. Choose another model."
         case .invalidEndpoint: return "Enter your server's HTTPS address."
         case .invalidInput: return "Check your message or settings before trying again."
         case .invalidResponse: return "The server returned an unreadable response. Refresh to reconnect."

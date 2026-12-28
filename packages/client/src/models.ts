@@ -19,6 +19,7 @@ const hostedPath = "/v1/members/{memberId}/conversations/{conversationId}/reques
 export const modelRoutes = {
   sendHostedTurn: {method:"PUT", path:hostedPath, body:z.strictObject({text:utf8Text(65536).min(1)}), response:hostedTurn, statuses:[202], command:true, native:true},
   hostedTurn: {method:"GET", path:hostedPath, response:hostedTurn, statuses:[200], command:false, native:true},
-  listModels: { method: "GET", path: "/v1/models", response: z.strictObject({ models: z.array(qualifiedModelSchema).max(2), registeredProfiles: z.array(registeredProfile).optional() }), statuses: [200], command: false, native: true },
+  listModels: { method: "GET", path: "/v1/models", response: z.strictObject({ models: z.array(qualifiedModelSchema).max(2), registeredProfiles: z.array(registeredProfile).optional(),
+    creationChoices: z.array(registeredProfile.extend({ label: utf8Text(256).min(1), launchMode: z.enum(["hosted","coding"]) })).max(256).optional() }), statuses: [200], command: false, native: true },
 } as const;
 export type QualifiedModel = z.infer<typeof qualifiedModelSchema>;

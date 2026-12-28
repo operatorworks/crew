@@ -3620,6 +3620,14 @@
       "Member": {
         "type": "object",
         "properties": {
+          "launchMode": {
+            "type": "string",
+            "enum": [
+              "hosted",
+              "coding",
+              "image"
+            ]
+          },
           "displayName": {
             "type": "string",
             "minLength": 1,
@@ -7593,6 +7601,53 @@
               "required": [
                 "engine",
                 "profile"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "creationChoices": {
+            "maxItems": 256,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "pi",
+                    "claude",
+                    "codex",
+                    "cursor",
+                    "opencode"
+                  ]
+                },
+                "profile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^\\u0000]*$",
+                  "x-maxUtf8Bytes": 128
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000]*$",
+                  "x-maxUtf8Bytes": 256
+                },
+                "launchMode": {
+                  "type": "string",
+                  "enum": [
+                    "hosted",
+                    "coding"
+                  ]
+                }
+              },
+              "required": [
+                "engine",
+                "profile",
+                "label",
+                "launchMode"
               ],
               "additionalProperties": false
             }

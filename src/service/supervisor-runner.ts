@@ -50,10 +50,11 @@ process.once("message", async (command: AdmittedTurn) => {
   try {
     // The worker validated this same inherited environment before forking the supervisor.
     const temporal = temporalSettings(process.env);
-    const { profiles, close } = await import(pathToFileURL(configPath).href);
+    const { profiles, close, discovery } = await import(pathToFileURL(configPath).href);
     try {
       const member = command.conversation;
       if (isTextEngine(member.engine) && command.textVolume?.engine !== member.engine) throw new Error("Missing pinned text volume");
+      await discovery?.restore(pool);
       await registerProfiles(pool, runnerRegistrationProfiles(profiles, member.engine), stateDir, command.textVolume);
       const driver = memberProfiles(profiles, stateDir, process.pid, command.textVolume).get(member.profile)?.[member.engine];
       if (!driver) throw new Error("Unsupported member profile");

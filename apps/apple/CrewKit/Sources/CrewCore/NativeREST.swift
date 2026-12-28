@@ -151,6 +151,12 @@ public actor NativeREST {
             guard values.count <= 3, Set(values.map(\.profileId)).count == values.count,
                   Set(values.map(\.modelId)).count == values.count else { throw CrewFailure.invalidResponse }
             for value in values { try ContractValidation.model(value) }
+            let choices = catalog.creationChoices ?? []
+            guard choices.count <= 256, Set(choices.map { [$0.engine.rawValue, $0.profile, $0.launchMode.rawValue] }).count == choices.count else { throw CrewFailure.invalidResponse }
+            for choice in choices {
+                try ContractValidation.text(choice.profile, bytes: 128, nonempty: true)
+                try ContractValidation.text(choice.label, bytes: 256, nonempty: true)
+            }
             for registered in catalog.registeredProfiles ?? [] {
                 try ContractValidation.text(registered.profile, bytes: 128, nonempty: true)
             }

@@ -7374,6 +7374,14 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/Member`.
         public struct Member: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/Member/launchMode`.
+            @frozen public enum LaunchModePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case hosted = "hosted"
+                case coding = "coding"
+                case image = "image"
+            }
+            /// - Remark: Generated from `#/components/schemas/Member/launchMode`.
+            public var launchMode: Components.Schemas.Member.LaunchModePayload?
             /// - Remark: Generated from `#/components/schemas/Member/displayName`.
             public var displayName: Swift.String?
             /// - Remark: Generated from `#/components/schemas/Member/memberId`.
@@ -7561,6 +7569,7 @@ extension Components {
             /// Creates a new `Member`.
             ///
             /// - Parameters:
+            ///   - launchMode:
             ///   - displayName:
             ///   - memberId:
             ///   - engine:
@@ -7570,6 +7579,7 @@ extension Components {
             ///   - instructions:
             ///   - instructionPacks: Instruction pack UUIDs in model reading order, each once.
             public init(
+                launchMode: Components.Schemas.Member.LaunchModePayload? = nil,
                 displayName: Swift.String? = nil,
                 memberId: Swift.String,
                 engine: Components.Schemas.Member.EnginePayload,
@@ -7579,6 +7589,7 @@ extension Components {
                 instructions: Components.Schemas.InstructionsSummary? = nil,
                 instructionPacks: [Swift.String]? = nil
             ) {
+                self.launchMode = launchMode
                 self.displayName = displayName
                 self.memberId = memberId
                 self.engine = engine
@@ -7589,6 +7600,7 @@ extension Components {
                 self.instructionPacks = instructionPacks
             }
             public enum CodingKeys: String, CodingKey {
+                case launchMode
                 case displayName
                 case memberId
                 case engine
@@ -9313,21 +9325,102 @@ extension Components {
             public typealias RegisteredProfilesPayload = [Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload]
             /// - Remark: Generated from `#/components/schemas/listModels_response/registeredProfiles`.
             public var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload?
+            /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload`.
+            public struct CreationChoicesPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/engine`.
+                @frozen public enum EnginePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case pi = "pi"
+                    case claude = "claude"
+                    case codex = "codex"
+                    case cursor = "cursor"
+                    case opencode = "opencode"
+                }
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/engine`.
+                public var engine: Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.EnginePayload
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/profile`.
+                public var profile: Swift.String
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/label`.
+                public var label: Swift.String
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/launchMode`.
+                @frozen public enum LaunchModePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case hosted = "hosted"
+                    case coding = "coding"
+                }
+                /// - Remark: Generated from `#/components/schemas/listModels_response/CreationChoicesPayload/launchMode`.
+                public var launchMode: Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.LaunchModePayload
+                /// Creates a new `CreationChoicesPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - engine:
+                ///   - profile:
+                ///   - label:
+                ///   - launchMode:
+                public init(
+                    engine: Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.EnginePayload,
+                    profile: Swift.String,
+                    label: Swift.String,
+                    launchMode: Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.LaunchModePayload
+                ) {
+                    self.engine = engine
+                    self.profile = profile
+                    self.label = label
+                    self.launchMode = launchMode
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case engine
+                    case profile
+                    case label
+                    case launchMode
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.engine = try container.decode(
+                        Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.EnginePayload.self,
+                        forKey: .engine
+                    )
+                    self.profile = try container.decode(
+                        Swift.String.self,
+                        forKey: .profile
+                    )
+                    self.label = try container.decode(
+                        Swift.String.self,
+                        forKey: .label
+                    )
+                    self.launchMode = try container.decode(
+                        Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload.LaunchModePayload.self,
+                        forKey: .launchMode
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "engine",
+                        "profile",
+                        "label",
+                        "launchMode"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/listModels_response/creationChoices`.
+            public typealias CreationChoicesPayload = [Components.Schemas.ListModelsResponse.CreationChoicesPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/listModels_response/creationChoices`.
+            public var creationChoices: Components.Schemas.ListModelsResponse.CreationChoicesPayload?
             /// Creates a new `ListModelsResponse`.
             ///
             /// - Parameters:
             ///   - models:
             ///   - registeredProfiles:
+            ///   - creationChoices:
             public init(
                 models: [Components.Schemas.QualifiedModel],
-                registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload? = nil
+                registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload? = nil,
+                creationChoices: Components.Schemas.ListModelsResponse.CreationChoicesPayload? = nil
             ) {
                 self.models = models
                 self.registeredProfiles = registeredProfiles
+                self.creationChoices = creationChoices
             }
             public enum CodingKeys: String, CodingKey {
                 case models
                 case registeredProfiles
+                case creationChoices
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -9339,9 +9432,14 @@ extension Components {
                     Components.Schemas.ListModelsResponse.RegisteredProfilesPayload.self,
                     forKey: .registeredProfiles
                 )
+                self.creationChoices = try container.decodeIfPresent(
+                    Components.Schemas.ListModelsResponse.CreationChoicesPayload.self,
+                    forKey: .creationChoices
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "models",
-                    "registeredProfiles"
+                    "registeredProfiles",
+                    "creationChoices"
                 ])
             }
         }
