@@ -1,0 +1,7 @@
+# Discovery and membership
+
+Crew main already supplies the extension point. On the model host configure image-daemon/service.py with --backend pointing at the private executable. Its describe command emits a v1 catalog without loading weights. For a verified and qualified install return a stable ID, human-readable label, ready state and generate action. Advertise unqualified installs as unavailable. Its run command consumes the daemon's private request.json. Match the advertised ID and recheck qualification, settings and admission before execution.
+
+In src/service/image-source.ts, configureSources reads the configured source scope into storage and poll retrieves /v1/catalog through the pinned transport. It upserts model identity by source, backend and model ID with an action revision. A complete inventory marks missing entries offline. An incomplete inventory lets old entries age out.
+
+GET /v1/image-models in src/service/member-images.ts exposes the owner-scoped profiles. The owner chooses the discovered profile when creating a member with engine image. src/service/native-agents.ts calls availableImageModel to require fresh ready inventory (90 seconds). Keep hosted choices alongside discovered image choices. The member images route resolves the bound profile and validates the advertised action and settings. src/service/image-dispatcher.ts dispatches to the source and collects the result for member history. This path reaches the custom backend without a Switchboard call. Leave Switchboard and PR #91 untouched.
