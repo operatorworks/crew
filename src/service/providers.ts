@@ -1,10 +1,18 @@
-import { loadLiveProfiles } from "./live-profiles.ts";
+import { readLiveProfiles } from "./accounts.ts";
+import { claudeBindings } from "./claude-catalog.ts";
+import { configureLiveAccounts } from "./live-profiles.ts";
+import type { MemberProfile } from "./profiles.ts";
 
-/**
- * The live worker's profile module: `cli.ts worker src/service/providers.ts`.
- * Loading it without BIRBCREW_LIVE_PROFILES, or without the API key of a configured engine, stops the worker at
- * startup. A Codex subscription's sign-in is read on every turn.
- */
-export const profiles = await loadLiveProfiles(process.env);
-
-export const discovery = (await import("./claude-catalog.ts")).claudeBindings(profiles);
+/** Validate the configuration once, then prepare each credential-owning route independently. */
+const accounts = readLiveProfiles(process.env);
+export const profiles = new Map<string, MemberProfile>();
+for (const [engine, account] of Object.entries(accounts)) {
+  try {
+    const bindings = await configureLiveAccounts({[engine]:account}, process.env);
+    for (const [name, profile] of bindings) profiles.set(name, profile);
+  } catch {
+    console.error(`Configured ${engine} account unavailable`);
+  }
+}
+if (!profiles.size) throw new Error("No configured account is available");
+export const discovery = claudeBindings(profiles);

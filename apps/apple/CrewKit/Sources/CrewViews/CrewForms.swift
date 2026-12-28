@@ -16,6 +16,7 @@ struct CrewAgentForm: View {
     }
     @State private var harness = ""
     @State private var selection: Choice?
+    @State private var selectionLost = false
     private var rows: [Row] {
         var result = workspace.models.map {
             Row(choice: .coding(profile: $0.profileId), label: $0.modelId.rawValue + " · Coding", ready: $0.readiness == .ready)
@@ -23,16 +24,17 @@ struct CrewAgentForm: View {
         result += workspace.creationChoices.filter { $0.launchMode == .hosted }.map {
             Row(choice: .hosted(engine: $0.engine.rawValue, profile: $0.profile), label: $0.label, ready: true)
         }
-        let duplicates = Dictionary(grouping: workspace.imageModels, by: \.label)
         result += workspace.imageModels.map {
-            let model = $0
-            let peers = duplicates[model.label] ?? []
-            var length = 6
-            while peers.contains(where: { $0.profile != model.profile && $0.profile.suffix(length) == model.profile.suffix(length) }) { length += 1 }
-            let label = peers.count > 1 ? model.label + " · " + String(model.profile.suffix(length)) : model.label
-            return Row(choice: .image(profile: $0.profile), label: $0.state == .ready ? label : label + " · " + ($0.reason ?? $0.state.rawValue), ready: $0.state == .ready)
+            Row(choice: .image(profile: $0.profile), label: $0.state == .ready ? $0.label : $0.label + " · " + ($0.reason ?? $0.state.rawValue), ready: $0.state == .ready)
         }
-        return result
+        let groups = Dictionary(grouping: result) { [$0.choice.harness, $0.label] }
+        return result.map { row in
+            guard let peers = groups[[row.choice.harness, row.label]], peers.count > 1 else { return row }
+            let profile = row.choice.profile
+            var length = 6
+            while length < profile.count && peers.contains(where: { $0.choice != row.choice && $0.choice.profile.suffix(length) == profile.suffix(length) }) { length += 1 }
+            return Row(choice: row.choice, label: row.label + " · " + profile.suffix(length), ready: row.ready)
+        }
     }
     private var harnesses: [String] { Set(rows.map { $0.choice.harness }).sorted() }
     private var visible: [Row] { rows.filter { $0.choice.harness == harness } }
@@ -44,10 +46,20 @@ struct CrewAgentForm: View {
         case let .hosted(engine, _): return ContractValidation.acceptsInstructions(engine: engine)
         }
     }
-    private func reconcile() {
-        if !harnesses.contains(harness) { harness = harnesses.count == 1 ? harnesses[0] : "" }
-        let ready = visible.filter(\.ready)
-        if !ready.contains(where: { $0.choice == selection }) { selection = ready.count == 1 ? ready[0].choice : nil }
+    private func refreshSelection() {
+        if !harness.isEmpty && !harnesses.contains(harness) {
+            selectionLost = true
+            harness = ""
+            selection = nil
+        } else if let selection, !visible.contains(where: { $0.choice == selection && $0.ready }) {
+            selectionLost = true
+            self.selection = nil
+        } else if harness.isEmpty && !selectionLost && harnesses.count == 1 {
+            harness = harnesses[0]
+        } else if selection == nil && !selectionLost {
+            let ready = visible.filter(\.ready)
+            if ready.count == 1 { selection = ready[0].choice }
+        }
     }
     var body: some View {
         NavigationStack {
@@ -66,7 +78,8 @@ struct CrewAgentForm: View {
                         Text(verbatim: row.label).tag(Optional(row.choice)).disabled(!row.ready)
                     }
                 }.disabled(harness.isEmpty).accessibilityIdentifier("agent-model")
-                if workspace.registeredProfiles.isEmpty && workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
+                if selectionLost && selection == nil { Text("The selected model is no longer available. Choose a model.") }
+                if workspace.creationChoices.isEmpty && workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
                 if workspace.imageModels.isEmpty { Text("No image source available.") }
                 if supportsInstructions { Section("Instructions") {
                     TextEditor(text: $instructions).frame(minHeight: 150).autocorrectionDisabled().accessibilityIdentifier("agent-instructions")
@@ -87,8 +100,15 @@ struct CrewAgentForm: View {
                         .disabled(workspace.busy || name.isEmpty || !visible.contains { $0.choice == selection && $0.ready }).accessibilityIdentifier("confirm-create-agent")
                 }
             }
-            .onChange(of: harness) { _, _ in reconcile() }
-            .onChange(of: rows, initial: true) { _, _ in reconcile() }
+            .onChange(of: harness) { _, value in
+                selection = nil
+                if !value.isEmpty {
+                    selectionLost = false
+                    refreshSelection()
+                }
+            }
+            .onChange(of: selection) { _, value in if value != nil { selectionLost = false } }
+            .onChange(of: rows, initial: true) { _, _ in refreshSelection() }
         }.frame(idealWidth: 520, idealHeight: 600)
     }
 }

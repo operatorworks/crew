@@ -4,23 +4,21 @@ import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
 
 const modelId = z.string().max(90).regex(/^claude-[a-z0-9-]+$/);
-const familyOf = (id: string) => {
-  const families = id.split("-").filter(word => ["fable", "opus", "sonnet", "haiku"].includes(word));
-  return families.length === 1 ? families[0] : undefined;
-};
+const families = new Set(["fable", "opus", "sonnet", "haiku"]);
 const pageSchema = z.object({
   data: z.array(z.object({ id: z.string(), type: z.string(), created_at: z.string(),
-    status: z.string().optional(), lifecycle: z.string().optional() })).max(100),
+    line: z.string().nullish(), lifecycle: z.string().nullish() })).max(100),
   has_more: z.boolean(), last_id: z.string().nullable(),
 });
 
 export async function discoverClaude(apiKey: string, transport: typeof fetch = fetch) {
-  const winners = new Map<string, { id: string; timestamp: number }>();
+  const lines = new Map<string, { id: string; timestamp: number }[]>();
   const url = new URL("https://api.anthropic.com/v1/models?limit=100");
   const signal = AbortSignal.timeout(15000);
+  let missingMetadata = false;
   const cursors = new Set<string>();
   for (let page = 0; page < 16; page++) {
-    const response = await transport(url, { headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, redirect: "error", signal });
+    const response = await transport(url, { headers: { "x-api-key": apiKey, "anthropic-version": "2026-10-21" }, redirect: "error", signal });
     if (!response.ok || !response.body) {
       await response.body?.cancel();
       throw new Error("Claude catalog unavailable");
@@ -37,15 +35,20 @@ export async function discoverClaude(apiKey: string, transport: typeof fetch = f
     }
     const result = pageSchema.parse(JSON.parse(Buffer.concat(chunks).toString()));
     for (const row of result.data) {
-      const family = familyOf(row.id), timestamp = Date.parse(row.created_at);
-      if (!family || !modelId.safeParse(row.id).success || row.type !== "model" || !Number.isFinite(timestamp) ||
-        !/\d/.test(row.id) || row.id.includes("latest") || (row.status && row.status !== "active") ||
-        (row.lifecycle && row.lifecycle !== "active")) continue;
-      const prior = winners.get(family);
-      if (!prior || timestamp > prior.timestamp || (timestamp === prior.timestamp && row.id > prior.id))
-        winners.set(family, { id: row.id, timestamp });
+      if (!row.line || !row.lifecycle) missingMetadata = true;
+      const timestamp = Date.parse(row.created_at);
+      if (!row.line || !families.has(row.line) || row.lifecycle !== "active" || row.type !== "model" ||
+        !modelId.safeParse(row.id).success || !Number.isFinite(timestamp) || row.id.endsWith("-latest")) continue;
+      const releases = lines.get(row.line) ?? [];
+      releases.push({id:row.id,timestamp});
+      lines.set(row.line,releases);
     }
-    if (!result.has_more) return [...winners.values()].map(row => row.id).sort();
+    if (!result.has_more) {
+      if (!lines.size && missingMetadata) throw new Error("Claude release metadata unavailable");
+      // Anthropic lists newest first. An epoch date denotes an unknown release date.
+      return [...lines.values()].map(releases => releases.some(row => row.timestamp === 0) ? releases[0].id :
+        releases.sort((a,b) => b.timestamp-a.timestamp || b.id.localeCompare(a.id))[0].id).sort();
+    }
     if (!result.last_id || cursors.has(result.last_id)) break;
     cursors.add(result.last_id);
     url.searchParams.set("after_id", result.last_id);
@@ -53,7 +56,7 @@ export async function discoverClaude(apiKey: string, transport: typeof fetch = f
   throw new Error("Incomplete Claude catalog");
 }
 
-export function claudeBindings(config: Map<string, MemberProfile>) {
+export function claudeBindings(config: Map<string, MemberProfile>, transport: typeof fetch = fetch) {
   const base = [...config.values()].find(p => p.claude && !p.humanTool && !p.protectedTool && !p.delegateTask);
   if (!base?.claude || base.claude.baseUrl !== "https://api.anthropic.com") return;
   const {accountId, claude} = base;
@@ -74,16 +77,21 @@ export function claudeBindings(config: Map<string, MemberProfile>) {
       for (const row of rows) bind(row.profile, row.model);
     },
     async refresh(pool: Pool, prepare: (names: string[]) => Promise<void>) {
+      const {rows:[attempt]} = await pool.query("SELECT nextval('birbcrew_ts.claude_refresh_generation') AS generation");
+      let complete = true;
       let models: string[];
-      try { models = await discoverClaude(claude.apiKey); } catch { models = [claude.model]; }
+      try { models = await discoverClaude(claude.apiKey, transport); } catch { complete = false; models = [claude.model]; }
       const names = models.map(model => model === claude.model ? configured : discoveredName(model));
       for (const [i,name] of names.entries()) {
         bind(name, models[i]);
         await pool.query('INSERT INTO birbcrew_ts.claude_bindings(scope,profile,model) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[scope,name,models[i]]);
       }
       await prepare(names);
-      await pool.query(`INSERT INTO birbcrew_ts.claude_availability(scope, profiles, expires_at) VALUES($1,$2,now()+interval '3 minutes')
-        ON CONFLICT(scope) DO UPDATE SET profiles=excluded.profiles,expires_at=excluded.expires_at`,[scope,names]);
+      await pool.query(`INSERT INTO birbcrew_ts.claude_availability(scope, profiles, expires_at,generation,complete) VALUES($1,$2,now()+interval '3 minutes',$3,$4)
+        ON CONFLICT(scope) DO UPDATE SET profiles=excluded.profiles,expires_at=excluded.expires_at,
+        generation=excluded.generation,complete=excluded.complete
+        WHERE claude_availability.generation<excluded.generation AND (excluded.complete OR NOT claude_availability.complete)`,
+        [scope,names,attempt.generation,complete]);
     }
   };
 }

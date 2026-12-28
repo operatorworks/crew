@@ -17,12 +17,27 @@ import { availableImageModel } from "./member-images.ts";
 export const phoneProfilesSql = `SELECT engine,name,request_text_bytes FROM birbcrew_ts.profiles
   WHERE protected_tool IS NULL AND human_tool IS NULL AND NOT delegate_task`;
 
-export const creationProfilesSql = `SELECT l.label,p.engine,p.name,encode(p.account_digest,'hex') AS scope FROM birbcrew_ts.profiles p
+const creationProfilesSql = `SELECT l.label,p.engine,p.name AS profile,coalesce(a.complete,false) AS discovered FROM birbcrew_ts.profiles p
   JOIN birbcrew_ts.creation_leases l ON l.engine=p.engine AND l.profile=p.name AND l.expires_at>now()
   LEFT JOIN birbcrew_ts.claude_availability a ON p.engine='claude' AND a.scope=encode(p.account_digest,'hex')
   WHERE p.protected_tool IS NULL AND p.human_tool IS NULL AND NOT p.delegate_task
     AND (CASE WHEN a.scope IS NOT NULL THEN p.name=ANY(a.profiles) AND a.expires_at>now()
          ELSE p.engine <> 'claude' OR p.name NOT LIKE 'discovered-%' END)`;
+
+export async function readCreationChoices(db: PoolClient, catalog: Awaited<ReturnType<typeof readModelCatalog>>) {
+  const coding = catalog.models.filter(model => model.readiness === "ready").map(model => ({
+    engine: model.engine, profile: model.profileId, label: model.modelId, launchMode: "coding" as const,
+  }));
+  const {rows} = await db.query<{engine:string; profile:string; label:string; discovered:boolean}>(
+    `SELECT * FROM (${creationProfilesSql}) p ORDER BY engine,profile LIMIT 258`);
+  const hosted = rows.filter(row => !catalog.models.some(model => model.engine === row.engine && model.profileId === row.profile))
+    .map(row => {
+      const label = row.discovered ? row.label : row.label + " · Configured";
+      return { engine:row.engine, profile:row.profile, label:Buffer.byteLength(label) <= 256 ? label : row.profile,
+        launchMode:"hosted" as const };
+    });
+  return [...coding,...hosted].slice(0,256);
+}
 
 export class NativeAgents {
   private readonly store:MemberStore;
@@ -55,12 +70,10 @@ export class NativeAgents {
     // unavailable. The store verifies the entire original creation payload.
     let coding = false;
     if(!replay.rowCount) {
-      const selected=(await readModelCatalog(db)).models.find(model=>model.profileId===value.profile);
-      const available = selected?.engine === value.engine
-        ? selected.readiness === "ready"
-        : (await db.query(`SELECT 1 FROM (${creationProfilesSql}) p WHERE engine=$1 AND name=$2`, [value.engine,value.profile])).rowCount;
-      coding = selected?.engine === value.engine;
-      if(!available)throw new NativeApiError(409,"selected_model_unavailable");
+      const choices = await readCreationChoices(db,await readModelCatalog(db));
+      const selected = choices.find(choice => choice.engine === value.engine && choice.profile === value.profile);
+      if (!selected) throw new NativeApiError(409,"selected_model_unavailable");
+      coding = selected.launchMode === "coding";
     }
     const member = await this.store.spawnWithin(db,{...value,engine:value.engine,ownerId:actor.ownerId});
     if (coding) await db.query("UPDATE birbcrew_ts.agent_creation_receipts SET coding=true WHERE owner_id=$1 AND request_id=$2",[actor.ownerId,value.requestId]);

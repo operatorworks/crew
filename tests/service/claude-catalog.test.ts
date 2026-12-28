@@ -8,8 +8,8 @@ test("ranks accessible Claude families across pages and refreshes without versio
     const list = await discoverClaude("fixture", async url => {
       const next = new URL(String(url)).searchParams.get("after_id") === "cursor";
       const version = next ? release : 1;
-      const data = families.map(f => ({type:"model",id:`claude-${f}-${version}`,created_at:`2026-01-0${version}T00:00:00Z`}));
-      return Response.json({data:[...data,{...data[0],id:"claude-sonnet-99",status:"retired",created_at:"2027-01-01T00:00:00Z"}],has_more:!next,last_id:"cursor"});
+      const data = families.map(f => ({type:"model",line:f,lifecycle:"active",id:`claude-${f}-${version}`,created_at:`2026-01-0${version}T00:00:00Z`}));
+      return Response.json({data:[...data,{...data[0],id:"claude-sonnet-99",lifecycle:"retired",created_at:"2027-01-01T00:00:00Z"}],has_more:!next,last_id:"cursor"});
     });
     assert.deepEqual(list,families.map(f => `claude-${f}-${release}`).sort());
   }

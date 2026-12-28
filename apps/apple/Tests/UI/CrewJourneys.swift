@@ -42,6 +42,33 @@ import XCTest
         }
         XCTAssertTrue(element.waitForExistence(timeout: 5)); XCTAssertTrue(visible())
     }
+    #if os(iOS)
+    func testHarnessFiltersModelsAndPreservesAgentDraft() {
+        launch("recovery", selectJob: false)
+        app.buttons["create-agent"].tap()
+        let name = app.textFields["agent-name"]
+        name.tap()
+        name.typeText("Draft agent")
+        let harness = app.buttons["agent-harness"]
+        harness.tap()
+        app.buttons["Claude"].tap()
+        app.buttons["agent-model"].tap()
+        for family in ["Fable", "Opus", "Sonnet", "Haiku"] {
+            XCTAssertTrue(app.buttons[family].exists)
+        }
+        app.buttons["Sonnet"].tap()
+        XCTAssertTrue(app.buttons["confirm-create-agent"].isEnabled)
+        harness.tap()
+        app.buttons["Image generation"].tap()
+        XCTAssertFalse(app.buttons["confirm-create-agent"].isEnabled)
+        XCTAssertFalse(app.textViews["agent-instructions"].exists)
+        XCTAssertEqual(name.value as? String, "Draft agent")
+        app.buttons["agent-model"].tap()
+        XCTAssertFalse(app.buttons["Sonnet"].exists)
+        app.buttons["Fixture image · aaaaaa"].tap()
+        XCTAssertTrue(app.buttons["confirm-create-agent"].isEnabled)
+    }
+    #endif
     func testRecoveryWithoutTerminationProofCannotOfferLinkedAttempt() {
         launch("recovery")
         XCTAssertEqual(text(app.staticTexts["execution-state"]), "Recovery required")

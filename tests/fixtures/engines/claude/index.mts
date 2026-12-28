@@ -17,6 +17,7 @@ import { defer, finalize } from "rxjs";
 const model = "claude-sonnet-4-6";
 
 const providerRequest = z.object({
+  model: z.string(),
   system: z.union([z.string(), z.array(z.object({ text: z.string() }))]).optional(),
   tools: z.array(z.object({ name: z.string() })).default([]),
   messages: z.array(z.object({
@@ -33,7 +34,7 @@ type ObserveRequest = (request: {
 type InspectSystem = (system: string, messages: string, continuation: boolean) => void;
 
 async function respond(
-  request: IncomingMessage, response: ServerResponse, onProviderFailure: () => void, observe?: ObserveRequest, inspect?: InspectSystem,
+  request: IncomingMessage, response: ServerResponse, onProviderFailure: () => void, observe?: ObserveRequest, inspect?: InspectSystem, observeModel?: (id: string) => void,
 ) {
   const path = new URL(request.url ?? "/", "http://localhost").pathname;
   if (path === "/v1/messages/count_tokens") {
@@ -45,7 +46,16 @@ async function respond(
     return;
   }
 
-  const { messages, tools, system } = providerRequest.parse(await json(request));
+  const body = await json(request);
+  const parsed = providerRequest.safeParse(body);
+  if (!parsed.success) {
+    response.writeHead(400, { "content-type":"application/json" }).end(JSON.stringify({
+      type:"error", error:{type:"invalid_request_error",message:"messages: invalid message role"}
+    }));
+    return;
+  }
+  const { messages, tools, system, model } = parsed.data;
+  observeModel?.(model);
   const prompts = messages.filter((message) => message.role === "user").flatMap(({ content }) =>
     typeof content === "string" ? [content] : content.flatMap((part) => part.type === "text" && part.text ? [part.text] : []),
   );
@@ -129,9 +139,9 @@ async function respond(
   response.end();
 }
 
-export async function startClaudeFixtureProvider(onProviderFailure = () => {}, observe?: ObserveRequest, inspect?: InspectSystem) {
+export async function startClaudeFixtureProvider(onProviderFailure = () => {}, observe?: ObserveRequest, inspect?: InspectSystem, observeModel?: (id: string) => void) {
   const server = createServer((req, res) => {
-    respond(req, res, onProviderFailure, observe, inspect).catch(() => res.destroy());
+    respond(req, res, onProviderFailure, observe, inspect, observeModel).catch(() => res.destroy());
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

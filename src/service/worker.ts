@@ -111,10 +111,12 @@ export async function runMemberWorker({ store, temporal, profiles, discovery, co
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingRefresh: Promise<void> | undefined;
   let stopRefresh: (() => void) | undefined;
+  const failure = Promise.withResolvers<never>();
+  void failure.promise.catch(() => {});
   const serve = (worker: Worker) => {
     workers.push(worker);
     const run = worker.run();
-    void run.catch(() => {});
+    void run.catch(failure.reject);
     running.push(run);
   };
   try {
@@ -160,7 +162,6 @@ export async function runMemberWorker({ store, temporal, profiles, discovery, co
           serve(worker);
           consumers.push({engine:"claude",profile:name,label:binding.claude!.model,worker});
           prepared.add(name);
-          void running[running.length - 1].finally(() => prepared.delete(name)).catch(() => {});
         }
       }); } catch { console.error("Claude catalog refresh unavailable"); }
       const ready = consumers.filter(c => c.worker.getState() === "RUNNING");
@@ -189,7 +190,7 @@ export async function runMemberWorker({ store, temporal, profiles, discovery, co
       });
     };
     beats = heartbeat === undefined ? undefined : setInterval(beat, 5000);
-    await Promise.race([Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
+    await Promise.race([failure.promise, Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
   } finally {
     stopRefresh?.();
     await pendingRefresh;

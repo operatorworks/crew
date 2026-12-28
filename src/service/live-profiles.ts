@@ -106,7 +106,11 @@ const configuredAccount = async () => {};
  * credential now (an API key) or on every turn (the Codex sign-in), and a missing one is an error, never a fallback.
  */
 export async function loadLiveProfiles(env: NodeJS.ProcessEnv, transport: typeof fetch = fetch, subscriptionCredential = readCodexSubscription) {
-  const accounts = readLiveProfiles(env);
+  return configureLiveAccounts(readLiveProfiles(env), env, transport, subscriptionCredential);
+}
+
+export async function configureLiveAccounts(accounts: ReturnType<typeof readLiveProfiles>, env: NodeJS.ProcessEnv,
+  transport: typeof fetch = fetch, subscriptionCredential = readCodexSubscription) {
   const configured = new Map<string, MemberProfile>();
   if (accounts.pi) {
     configured.set("pi-go-glm-5.3-flash.v1", {

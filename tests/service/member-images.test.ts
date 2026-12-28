@@ -182,14 +182,17 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
     })).json();
     assert.deepEqual(catalog.registeredProfiles.map((p:{engine:string})=>p.engine),engines.toSorted());
     assert.deepEqual(catalog.creationChoices.map((p:{engine:string})=>p.engine),engines.toSorted());
+    const claudeRequest = randomUUID();
     for(const engine of engines) {
-      const body={engine,profile:"shared.v1",requestId:randomUUID()};
+      const body={engine,profile:"shared.v1",requestId:engine === "claude" ? claudeRequest : randomUUID()};
       const first=await call("members",body);assert.equal(first.status,201);
       const member=await first.json();assert.equal(member.engine,engine);
       assert.deepEqual(await (await call("members",body)).json(),member);
     }
     await pool.query("UPDATE birbcrew_ts.creation_leases SET expires_at=now() WHERE engine='claude'");
     assert.equal((await call("members",{engine:"claude",profile:"shared.v1",requestId:randomUUID()})).status,409);
+    assert.equal((await call("members",{engine:"claude",profile:"shared.v1",requestId:claudeRequest})).status,201);
+    assert.equal((await call("members",{engine:"claude",profile:"shared.v1",requestId:claudeRequest,displayName:"changed"})).status,409);
     assert.equal((await call("members",{engine:"claude",profile:"unknown",requestId:randomUUID()})).status,409);
     assert.equal((await (await call("members")).json()).members.length,engines.length+1);
     assert.deepEqual((await (await call("members",undefined,stranger.header)).json()).members,[]);

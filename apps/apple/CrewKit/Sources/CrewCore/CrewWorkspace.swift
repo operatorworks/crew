@@ -12,7 +12,6 @@ import OpenAPIRuntime
     public private(set) var devices: [Components.Schemas.Device] = []
     public private(set) var imageModels: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
     public private(set) var creationChoices: Components.Schemas.ListModelsResponse.CreationChoicesPayload = []
-    public private(set) var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload = []
     public private(set) var models: [Components.Schemas.QualifiedModel] = []
     public private(set) var members: [Components.Schemas.Member] = []
     public private(set) var jobs: [Components.Schemas.Job] = []
@@ -264,10 +263,7 @@ import OpenAPIRuntime
             guard generation == expected else { return }
             devices = fetchedDevices; models = fetchedModels.models
             creationChoices = fetchedModels.creationChoices ?? []
-            registeredProfiles = (fetchedModels.registeredProfiles ?? []).filter { entry in
-                !fetchedModels.models.contains { $0.engine.rawValue == entry.engine.rawValue && $0.profileId == entry.profile }
-            }
-        } catch { guard generation == expected else { return }; models = []; creationChoices = []; registeredProfiles = []; report(error, expected: expected) }
+        } catch { guard generation == expected else { return }; models = []; creationChoices = []; report(error, expected: expected) }
         do {
             let choices = try await rest.imageModels()
             guard generation == expected else { return }
@@ -288,6 +284,12 @@ import OpenAPIRuntime
         case hosted(engine: String, profile: String)
         case coding(profile: String)
         case image(profile: String)
+
+        public var profile: String {
+            switch self {
+            case let .hosted(_, profile), let .coding(profile), let .image(profile): return profile
+            }
+        }
 
         public var harness: String {
             switch self {
@@ -531,6 +533,6 @@ import OpenAPIRuntime
     }
     private func clearConnection() {
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
-        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; creationChoices = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
+        suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; creationChoices = []; members = []; jobs = []; requests = []; invitation = nil
     }
 }

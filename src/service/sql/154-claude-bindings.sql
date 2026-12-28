@@ -2,8 +2,9 @@ CREATE TABLE birbcrew_ts.claude_bindings (
     scope text NOT NULL, profile text NOT NULL, model text NOT NULL,
     PRIMARY KEY (scope, profile)
 );
+CREATE SEQUENCE birbcrew_ts.claude_refresh_generation;
 CREATE TABLE birbcrew_ts.claude_availability (
-    scope text PRIMARY KEY, profiles text[] NOT NULL, expires_at timestamptz NOT NULL
+    scope text PRIMARY KEY, profiles text[] NOT NULL, generation bigint NOT NULL, complete boolean NOT NULL, expires_at timestamptz NOT NULL
 );
 
 ALTER TABLE birbcrew_ts.agent_creation_receipts ADD COLUMN coding boolean NOT NULL DEFAULT false;

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { jobObserverInput, observeJob } from "./job-observer.ts";
-import { NativeAgents, creationProfilesSql, phoneProfilesSql } from "./native-agents.ts";
+import { NativeAgents, readCreationChoices, phoneProfilesSql } from "./native-agents.ts";
 import { routeJob, nativeQuery } from "./job-api.ts";
 import { z } from "zod";
 import type { MemberClient } from "./client.ts";
@@ -131,12 +131,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
         const catalog = await readModelCatalog(db);
         if (request.headers.prefer !== "include-registered-profiles") return {status:200,body:catalog};
         const { rows: registeredProfiles } = await db.query(`SELECT engine,name AS profile FROM (${phoneProfilesSql}) p ORDER BY engine,name`);
-        const {rows: hosted} = await db.query(`SELECT p.engine,p.name AS profile,p.label,'hosted' AS "launchMode"
-          FROM (${creationProfilesSql}) p
-          ORDER BY p.engine,p.name LIMIT 257`);
-        const creationChoices = [...catalog.models.filter(row => row.readiness === "ready").map(row => ({
-          engine:row.engine, profile:row.profileId, label:row.modelId, launchMode:"coding"
-        })), ...hosted.filter(row => !catalog.models.some(m => m.engine === row.engine && m.profileId === row.profile))].slice(0,256);
+        const creationChoices = await readCreationChoices(db,catalog);
         return {status:200,body:{...catalog,registeredProfiles,creationChoices}};
       }
       const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
