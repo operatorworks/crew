@@ -55,7 +55,7 @@ with socketserver.ThreadingUnixStreamServer('/tmp/resolver.sock', Resolver) as s
             assert held.makefile('rb').readline() == b'ready\n'
         health = subprocess.run([sys.executable,'-c',client],user=2011,group=2011,extra_groups=[],
                                 input=b'{"purpose":"health"}\n',capture_output=True,timeout=10,check=True)
-        assert health.stdout == b'available\n'
+        assert len(bytes.fromhex(health.stdout.decode().strip())) == 16
         denied = subprocess.run([sys.executable,'-c',client],user=2012,group=2012,extra_groups=[],
                                 input=b'{"purpose":"health"}\n',capture_output=True,timeout=5)
         assert denied.returncode != 0 and not denied.stdout

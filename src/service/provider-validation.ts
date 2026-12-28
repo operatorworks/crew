@@ -1,6 +1,7 @@
+import {maintenanceAdmissionOpen} from "./installation-maintenance.ts";
 import type {MemberStore} from "./store.ts";
 import {providerTemplates} from "./provider-templates.ts";
-import {scopedSecretFields} from "./provider-wrapping-key.ts";
+import {scopedSecretFields} from "./provider-secrets.ts";
 
 // The controller reserves against installation policy. Paid consent is spent
 // in this transaction even if the controller dies before runner delivery.
@@ -12,8 +13,7 @@ export async function reserveValidation(store: MemberStore, profile: string) {
     if (!model) return;
     const template = templates.find(t => t.id === model.template_id && t.provider === model.provider && t.policyDigest === model.policy_digest);
     if (!template) return;
-    const open = await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
-    if (!open.rowCount) return;
+    if (!await maintenanceAdmissionOpen(db,"share")) return;
     const paid = template.validation.kind === "paid_probe";
     if (paid && (!model.probe_consented_at || model.probe_consumed_at)) return;
     if (!paid && model.status === "checking") {
@@ -37,8 +37,7 @@ export async function reserveValidation(store: MemberStore, profile: string) {
 export async function consumeValidation(store: MemberStore, id: string) {
   const templates = await providerTemplates();
   return store.transaction(async db => {
-    const open = await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
-    if (!open.rowCount) return;
+    if (!await maintenanceAdmissionOpen(db,"share")) return;
     const {rows:[row]} = await db.query(`SELECT m.owner_id AS "ownerId",m.provider,m.slot_id AS "slotId",m.revision,
       m.profile,m.template_id,m.policy_digest,m.probe_consumed_at,s.wrapping_version AS version,s.nonce,s.ciphertext,s.tag
       FROM birbcrew_ts.provider_validation_launches l JOIN birbcrew_ts.provider_models m

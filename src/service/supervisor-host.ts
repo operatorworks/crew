@@ -197,8 +197,6 @@ async function start(launch: Launch): Promise<SegmentResult> {
         if (result.kind !== "complete") throw new Error("Invalid managed turn result");
         if (engineTraits[member.conversation.engine].meteredUsage) await recordSegmentUsage(pool, launch, result.usage, prices);
         const text = await store.commitTurn({ownerId:launch.ownerId,conversationId:launch.conversationId,requestId:launch.requestId,token:launch.token,reply:result.text,checkpoint:result.checkpoint});
-        await pool.query("UPDATE birbcrew_ts.native_launches SET stopped=true WHERE conversation_id=$1 AND request_id=$2 AND token=$3",args);
-        if (location) await pool.query("UPDATE birbcrew_ts.text_runtime_cleanup_proofs SET confirmed_at=clock_timestamp() WHERE conversation_id=$1 AND request_id=$2 AND token=$3 AND location_id=$4", [...args,location.locationId]);
         return {kind:"complete",text};
       } finally { process.off("disconnect",disconnect); }
     }

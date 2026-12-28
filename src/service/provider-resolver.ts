@@ -1,3 +1,4 @@
+import {currentPolicyDigests,runnableBinding} from "./provider-bindings.ts";
 import {createServer,type Socket} from "node:net";
 import {lstat,chmod,unlink} from "node:fs/promises";
 import {once} from "node:events";
@@ -66,9 +67,7 @@ export async function startTurnResolver(store: MemberStore, path: string) {
         try {
           const active = await store.pool.query(`SELECT 1 FROM birbcrew_ts.provider_turn_launches l
             JOIN birbcrew_ts.provider_models b USING(profile,revision,poller_id)
-            JOIN birbcrew_ts.installation_maintenance h ON h.singleton AND h.phase='open'
-            JOIN birbcrew_ts.recovery_control r ON r.singleton AND r.phase='active'
-            WHERE launch_id=$1 AND consumed AND b.status='ready' AND lease_until>clock_timestamp()`,[id]);
+            WHERE launch_id=$1 AND consumed AND ${runnableBinding("b",2)}`,[id,await currentPolicyDigests()]);
           if (!active.rowCount) socket.destroy();
         } catch { socket.destroy(); } finally { checking = false; }
       },250);

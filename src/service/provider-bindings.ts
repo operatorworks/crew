@@ -11,12 +11,16 @@ export function managedProfile(ownerId:string, slotId:string, engine:Engine, mod
   return "managed-" + canonicalDigest([ownerId,slotId,engine,model]);
 }
 
+// A missing manifest closes managed admissions while operator profiles remain available.
 export async function currentPolicyDigests() {
   return (await providerTemplates().catch(() => [])).map(t => t.policyDigest);
 }
 
-export const readyBindingsSql = (parameter:number) => `SELECT m.* FROM birbcrew_ts.provider_models m
-  WHERE m.policy_digest=ANY($${parameter}::text[]) AND m.status='ready' AND m.lease_until>clock_timestamp()`;
+export const runnableBinding = (alias:"b"|"m",parameter:number) => `(${alias}.policy_digest=ANY($${parameter}::text[])
+  AND ${alias}.status='ready' AND ${alias}.lease_until>clock_timestamp()
+  AND EXISTS (SELECT FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active')
+  AND EXISTS (SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open'))`;
+export const readyBindingsSql = (parameter:number) => `SELECT m.* FROM birbcrew_ts.provider_models m WHERE ${runnableBinding("m",parameter)}`;
 
 export async function requireManagedBinding(db:Pool | PoolClient, member:{ownerId:string;engine:Engine;profile:string}) {
   if (!member.profile.startsWith("managed-")) return;

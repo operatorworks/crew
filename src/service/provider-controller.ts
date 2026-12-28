@@ -6,10 +6,7 @@ import {Pool} from "pg";
 import {MemberStore} from "./store.ts";
 import {authenticateUnixPeer} from "./unix-peer.ts";
 import {reserveValidation,consumeValidation} from "./provider-validation.ts";
-import {providerTemplates} from "./provider-templates.ts";
-import {z} from "zod";
-
-const outcome = z.enum(["validated","invalid_credential","unsupported_runtime","unavailable"]);
+import {providerTemplates,validationOutcome} from "./provider-templates.ts";
 
 // Read one bounded ASCII line without closing the socket's writable half.
 async function line(stream: AsyncIterator<Buffer>) {
@@ -52,7 +49,7 @@ async function validate(store: MemberStore, profile: string, path: string, signa
       } catch { socket.destroy(); } finally { checking = false; }
     },250);
     let result;
-    try { result = outcome.parse(await line(stream)); } finally { clearInterval(fence); }
+    try { result = validationOutcome.parse(await line(stream)); } finally { clearInterval(fence); }
     const current = (await providerTemplates()).some(t => t.policyDigest === scoped.template.policyDigest);
     if (!current) return;
     await store.pool.query(`UPDATE birbcrew_ts.provider_models SET

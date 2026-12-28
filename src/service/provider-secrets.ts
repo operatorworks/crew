@@ -1,3 +1,4 @@
+import {installationKey} from "./provider-wrapping-key.ts";
 import {createCipheriv, createDecipheriv, randomBytes} from "node:crypto";
 
 export type ProviderBinding = {
@@ -46,4 +47,20 @@ export function openProviderSecret(binding: ProviderBinding, envelope: Envelope,
   } catch {
     throw new Error("provider_secret_unavailable");
   }
+}
+
+type EncryptedSlot = ProviderBinding & Parameters<typeof openProviderSecret>[1];
+
+export async function scopedSecretFields(row:EncryptedSlot, names:readonly string[]) {
+  const {key} = await installationKey(row.version);
+  try {
+    const plain = openProviderSecret(row,row,new Map([[row.version,key]]));
+    try {
+      const parsed = JSON.parse(plain.toString());
+      return Object.fromEntries(names.map(name => {
+        if (typeof parsed[name] !== "string" || !parsed[name]) throw new Error("provider_secret_unavailable");
+        return [name,parsed[name] as string];
+      }));
+    } finally { plain.fill(0); }
+  } finally { key.fill(0); }
 }

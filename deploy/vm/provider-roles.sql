@@ -32,6 +32,7 @@ GRANT USAGE ON SCHEMA birbcrew_ts TO :"writer", :"resolver";
 GRANT SELECT ON birbcrew_ts.schema_versions TO :"writer", :"resolver";
 GRANT SELECT, UPDATE(singleton) ON birbcrew_ts.recovery_control,
     birbcrew_ts.installation_maintenance TO :"writer", :"resolver";
+GRANT SELECT, UPDATE(singleton) ON birbcrew_ts.provider_wrapping_policy TO :"writer";
 GRANT SELECT, INSERT, UPDATE ON birbcrew_ts.provider_settings TO :"writer";
 GRANT SELECT, INSERT(owner_id,provider,revision,slot_id,template_id,engine,model,profile,policy_digest,status), DELETE, UPDATE(status,probe_consented_at)
     ON birbcrew_ts.provider_models TO :"writer";

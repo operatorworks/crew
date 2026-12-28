@@ -89,6 +89,7 @@
     "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts",
     "test:spark-live": "node spark/live/entry.mjs",
     "image-dispatcher": "node src/service/image-dispatcher.ts",
+    "test:provider-managed": "python3 tests/proof/provider-managed.py",
     "test:provider-settings": "node --test tests/service/provider-settings.test.ts tests/service/provider-secrets.test.ts tests/service/provider-validator.test.ts"
   },
   "dependencies": {

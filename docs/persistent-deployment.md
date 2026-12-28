@@ -653,7 +653,7 @@ that path. The read-only image contains the runtime and any approved native
 executables. Keep the source credential directory out of every capture.
 
 OpenAI, Anthropic, Cursor and Go templates each declare the field `apiKey`.
-An ACP template names each required field. Its runner image must supply
+An ACP template names each required field and includes `acpPolicyDigest`, the lowercase SHA-256 of the approved entry in its canonical JSON encoding (object keys sorted, no whitespace). Compute it with Crew's `canonicalDigest` in src/service/canonical-json.ts. Changing the executable, routing or field mapping requires a new digest and a new settings revision. The validator and member runner both verify that identity before contacting the upstream. Its runner image must supply
 `/etc/crew/provider-acp.json`, an array with an entry for each approved model.
 For example, a qualified OpenAI-backed ACP installation can supply
 

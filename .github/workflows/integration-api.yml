@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/service/**'
       - 'native/**'
+      - 'deploy/provider/**'
+      - 'deploy/vm/provider-roles.sql'
       - 'clients/**'
       - 'vendor/**'
       - 'packages/pi-subagents/**'
@@ -110,6 +112,9 @@ jobs:
         run: |
           mkdir -p .proof/bin
           scripts/install-temporal-cli .proof/bin
+      - run: npm run test:provider-managed
+        env:
+          TEMPORAL_CLI: ${{ github.workspace }}/.proof/bin/temporal
       - run: npm run test:child-targets
         env:
           TEMPORAL_CLI: ${{ github.workspace }}/.proof/bin/temporal

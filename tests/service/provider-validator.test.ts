@@ -19,3 +19,18 @@ test("read-only validation binds the returned model, destination and credential"
   assert.equal(await validateProvider({...input,secrets:{apiKey:"fixture",sibling:"other"}},transport),"unsupported_runtime");
   assert.equal(calls,2);
 });
+
+test("ACP consent binds the reviewed executable, upstream model and credential mapping",async () => {
+  const {verifyAcpPolicy}=await import("../../src/service/provider-adapters.ts");
+  const {acpTemplateDigest}=await import("../../src/service/provider-templates.ts");
+  const {canonicalDigest}=await import("../../src/service/canonical-json.ts");
+  const policy={model:"fixture/approved",upstream:"openai" as const,upstreamModel:"approved",
+    executable:"/opt/fixture",credentialField:"apiKey",environment:{OPENAI_API_KEY:"apiKey"}};
+  const template={provider:"opencode" as const,id:"acp",model:policy.model,secretFields:["apiKey"],
+    validation:{kind:"paid_probe" as const,maxInputTokens:64,maxOutputTokens:16,deadlineMs:10000}};
+  const approved={...template,policyDigest:acpTemplateDigest(template,canonicalDigest(policy))};
+  assert.equal(verifyAcpPolicy(approved,[policy]),policy);
+  for(const change of [{upstreamModel:"different"},{executable:"/opt/replaced"},{environment:{OTHER_TOKEN:"apiKey"}}]){
+    assert.throws(()=>verifyAcpPolicy(approved,[{...policy,...change}]),/unsupported_runtime/);
+  }
+});

@@ -5,7 +5,7 @@
 CI minutes are a budget. Run checks locally, and push only when they pass. Heavy runs belong on the Spark (`ssh spark`), not the shared box.
 
 - Fast gate, mirrors the always-on CI checks: `npm ci --ignore-scripts && npm run check`.
-- Touching a qualification area? Also run the matching script from `package.json` (the workflow under `.github/workflows/` lists the exact commands). Examples: `npm run test:trusted`, `npm run test:proxy`, `npm run test:recovery`, `npm run test:rollover`, `npm run test:api`.
+- Touching a qualification area? Also run the matching script from `package.json` (the workflow under `.github/workflows/` lists the exact commands). Examples: `npm run test:trusted`, `npm run test:proxy`, `npm run test:recovery`, `npm run test:rollover`, `npm run test:api`, `npm run test:provider-managed` (Docker and the pinned Temporal CLI).
 - Apple code needs Xcode 26.2 or later on a Mac: `scripts/verify-apple macos`. Do not use CI as the first run.
 
 ## CI triggers

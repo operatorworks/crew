@@ -4,15 +4,15 @@ import {goModelIdSchema} from "./go-models.ts";
 import {configureGo} from "./live-profiles.ts";
 import {recoverClaudeProposal} from "./claude.ts";
 import {memberProfiles,type MemberProfile} from "./profiles.ts";
-import {approvedAcp,checkRunnerTemplate} from "./provider-adapters.ts";
+import {checkRunnerTemplate} from "./provider-adapters.ts";
 import {providerEngines} from "./provider-bindings.ts";
 import {mkdir} from "node:fs/promises";
 import {checkpointSchema,conversationKey,turnRequestSchema,engineSchema,isTextEngine} from "./domain.ts";
-import {providerTemplate} from "@birbcrew/client/contract";
+import {resolvedTemplate} from "./provider-templates.ts";
 import {z} from "zod";
 
 const command = z.strictObject({
-  template:providerTemplate.extend({policyDigest:z.string()}),
+  template:resolvedTemplate,
   secrets:z.record(z.string(),z.string().regex(/^[!-~]{1,4096}$/)),
   member:conversationKey.extend({memberId:z.uuid(),profile:z.string().regex(/^managed-[a-f0-9]{64}$/),engine:engineSchema}),
   recovery:z.literal(true).optional(),recoveryTool:z.enum(["record_work_item","choose_next_step"]).optional(),runId:z.uuid(),text:turnRequestSchema.shape.text,checkpoint:checkpointSchema.nullable(),projectContext:z.string().optional(),
@@ -29,7 +29,9 @@ if (import.meta.main) {
       chunks.push(chunk);
     }
     const data = JSON.parse(Buffer.concat(chunks).toString());
-    if (z.strictObject({purpose:z.literal("qualify")}).safeParse(data).success) {
+    const qualification = z.strictObject({purpose:z.literal("qualify"),template:resolvedTemplate}).safeParse(data);
+    if (qualification.success) {
+      await checkRunnerTemplate(qualification.data.template);
       await access(new URL("../../.proof/bin/member-launch",import.meta.url),constants.X_OK);
       process.stdout.write("qualified\n");
       process.exit(0);
@@ -48,7 +50,7 @@ if (import.meta.main) {
       await new Promise<void>((resolve,reject) => process.stdout.write(JSON.stringify(result)+"\n",error => error ? reject(error) : resolve()));
       process.exit(0);
     }
-    await checkRunnerTemplate(template);
+    const policy = await checkRunnerTemplate(template);
     if (member.engine !== providerEngines[template.provider] || !template.secretFields.every(field => secrets[field]) ||
         Object.keys(secrets).length !== template.secretFields.length) throw new Error();
     const profile: MemberProfile = {accountId:member.profile};
@@ -66,7 +68,7 @@ if (import.meta.main) {
         profile.cursor = {model:template.model,apiKey:secrets.apiKey,cwd:"/tmp/workspace"};
         break;
       case "opencode": {
-        const policy = await approvedAcp(template);
+        if (!policy) throw new Error();
         profile.opencode = {model:template.model,cwd:"/tmp/workspace",executable:policy.executable,account:member.profile,
           env:Object.fromEntries(Object.entries(policy.environment).map(([name,field]) => [name,secrets[field]]))};
         break;

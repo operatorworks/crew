@@ -1,4 +1,5 @@
 import test,{type TestContext} from "node:test";
+import {consumeTurnLaunch} from "../../src/service/provider-turn.ts";
 import {MemberStore} from "../../src/service/store.ts";
 import {Pool} from "pg";
 import assert from "node:assert/strict";
@@ -46,7 +47,7 @@ test("paired provider settings activate five isolated engine lanes alongside ima
  const alternatives=[["anthropic","claude","claude-fixture"],["openai","codex","gpt-fixture"],
    ["cursor","cursor","cursor-fixture"],["opencode","opencode","vendor/fixture"]] as const;
  await writeFile(config.CREW_PROVIDER_TEMPLATES,JSON.stringify([policy,{...policy,id:"denied",model:"denied"},...alternatives.map(([provider,,model])=>({
-   ...policy,provider,model,id:provider+"-fixture",...(provider==="openai" && {validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:16,deadlineMs:10000}})}))]));
+   ...policy,provider,model,id:provider+"-fixture",...(provider==="opencode" && {acpPolicyDigest:"a".repeat(64)}),...(provider==="openai" && {validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:16,deadlineMs:10000}})}))]));
  process.env.CREW_PROVIDER_TEMPLATES=config.CREW_PROVIDER_TEMPLATES;
  process.env.CREDENTIALS_DIRECTORY=dir;
  await writeFile(dir+"/crew-provider-key-v1",randomBytes(32),{mode:0o600});
@@ -93,7 +94,11 @@ test("paired provider settings activate five isolated engine lanes alongside ima
  const conversation=await client.open({ownerId,memberId:member.memberId,conversationId:randomUUID()});
  const req={ownerId,conversationId:conversation.conversationId,requestId:randomUUID(),text:"reply once"};
  assert.equal(await client.submit(req),"fixture reply");
- assert.equal((await pool.query("SELECT count(*)::int n FROM birbcrew_ts.provider_turn_launches WHERE consumed")).rows[0].n,1);
+ const used=await pool.query("SELECT launch_id FROM birbcrew_ts.provider_turn_launches WHERE consumed");
+ assert.equal(used.rowCount,1);
+ const replayResolver=new Pool({connectionString:roleUrl("provider_resolver")});
+ try { assert.equal(await consumeTurnLaunch(new MemberStore(replayResolver),used.rows[0].launch_id),undefined); }
+ finally { await replayResolver.end(); }
  for(const [provider,engine] of alternatives) {
    const response=await fetch(base+"/v1/provider-settings/"+provider,{method:"PUT",headers:{authorization:header},body:JSON.stringify({
      expectedRevision:0,operationId:randomUUID(),templateIds:[provider+"-fixture"],secrets:{apiKey:secret}})});

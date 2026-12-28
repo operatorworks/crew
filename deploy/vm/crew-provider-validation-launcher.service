@@ -1,5 +1,5 @@
 [Unit]
-Description=Crew host launcher for isolated provider validation
+Description=Crew host launcher for isolated provider validation, turns and recovery
 ConditionPathExists=/etc/crew/provider-validation.env
 
 [Service]

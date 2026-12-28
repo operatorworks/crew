@@ -1,15 +1,15 @@
 import {z} from "zod";
-import {providerTemplate} from "@birbcrew/client/contract";
-import {approvedAcp,checkRunnerTemplate} from "./provider-adapters.ts";
+import {resolvedTemplate,validationOutcome} from "./provider-templates.ts";
+import {checkRunnerTemplate} from "./provider-adapters.ts";
 import {goEndpoint,userAgent} from "./accounts.ts";
 import {goModelIdSchema,qualifiedGoDescriptor} from "./go-models.ts";
 import {readGoCatalog} from "./model-catalog.ts";
 
 const descriptor = z.strictObject({
-  template:providerTemplate.extend({policyDigest:z.string().regex(/^[0-9a-f]{64}$/)}),
+  template:resolvedTemplate,
   secrets:z.record(z.string(),z.string().regex(/^[!-~]{1,4096}$/)),
 });
-export type ValidationOutcome = "validated" | "invalid_credential" | "unsupported_runtime" | "unavailable";
+export type ValidationOutcome = z.infer<typeof validationOutcome>;
 
 async function responseIdentity(response: Response, field: "id"|"model") {
   const reader = response.body?.getReader();
@@ -35,12 +35,12 @@ export async function validateProvider(input: unknown, transport = fetch): Promi
     const {template,secrets} = descriptor.parse(input);
     if (Object.keys(secrets).length !== template.secretFields.length ||
         !template.secretFields.every(field => secrets[field])) return "unsupported_runtime";
-    try { await checkRunnerTemplate(template); } catch { return "unsupported_runtime"; }
+    let policy;
+    try { policy = await checkRunnerTemplate(template); } catch { return "unsupported_runtime"; }
     let route = template.provider;
     let model = template.model;
     let key = secrets.apiKey;
-    if (template.provider === "opencode") {
-      const policy = await approvedAcp(template);
+    if (policy) {
       route = policy.upstream;
       model = policy.upstreamModel;
       key = secrets[policy.credentialField];

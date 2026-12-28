@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host service for disposable, model-validation-only runners."""
+"""Host service for disposable provider validation, turns and offline recovery."""
 import argparse
 import asyncio
 import contextlib
@@ -174,6 +174,7 @@ async def serve(cfg):
             await command('docker', 'rm', '-f', old.decode())
     if root:
         await reconcile_deaths(cfg,root)
+    generation = uuid.uuid4().hex.encode()
     quota = asyncio.Semaphore(4)
 
     async def accept(reader, writer):
@@ -223,118 +224,151 @@ async def serve(cfg):
             finally:
                 writer.close()
 
-    async def turn(reader, writer):
-        proc = None
-        resolver = None
-        tasks = []
-        result = None
-        pinned = None
-        launch_marker = None
-        name = 'crew-provider-'+str(uuid.uuid4())
+    def peer_uid(writer):
+        peer = writer.get_extra_info('socket')
+        return struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+
+    @contextlib.asynccontextmanager
+    async def resolver_connection():
+        control, resolver = await asyncio.open_unix_connection(cfg.resolver_socket, limit=98304)
         try:
-            sock = writer.get_extra_info('socket')
-            _, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != cfg.supervisor_uid:
+            if peer_uid(resolver) != cfg.controller_uid:
+                raise RuntimeError()
+            yield control, resolver
+        finally:
+            resolver.close()
+
+    async def health(writer):
+        async with resolver_connection() as (control,resolver):
+            resolver.write(b'health\n')
+            await resolver.drain()
+            if await control.readline() == b'available\n':
+                writer.write(generation+b'\n')
+                await writer.drain()
+
+    class UnconfirmedRunnerDeath(RuntimeError):
+        pass
+
+    @contextlib.asynccontextmanager
+    async def member_runner(name, mount=None, recovery=False):
+        proc = await asyncio.create_subprocess_exec(*invocation(cfg,name,True,mount,recovery),
+            stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,limit=5*1024*1024)
+        try:
+            if await proc.stdout.readline() != b'ready\n':
+                raise RuntimeError()
+            yield proc
+        finally:
+            try:
+                await stop_runner(cfg,proc,name)
+            except BaseException as error:
+                raise UnconfirmedRunnerDeath() from error
+
+    async def exchange(proc, payload, reader, control=None):
+        if reader.at_eof() or (control and control.at_eof()):
+            return
+        proc.stdin.write(json.dumps(payload,separators=(',',':')).encode()+b'\n')
+        await proc.stdin.drain()
+        proc.stdin.close()
+        output = asyncio.create_task(proc.stdout.readline())
+        tasks = [output,asyncio.create_task(reader.read(1))]
+        if control:
+            tasks.append(asyncio.create_task(control.read(1)))
+        try:
+            done, _ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            if done == {output} and await proc.wait() == 0:
+                return output.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+
+    async def qualify(reader, msg):
+        if set(msg) != {'purpose','engine','template'} or msg['engine'] not in {'pi','claude','codex','cursor','opencode'}:
+            return
+        if msg['engine'] in {'claude','codex'} and not root:
+            return
+        async with member_runner('crew-provider-'+str(uuid.uuid4())) as proc:
+            return await exchange(proc,{'purpose':'qualify','template':msg['template']},reader)
+
+    async def run_turn(reader, writer, msg):
+        if root is None or set(msg) - {'id','text','checkpoint','projectContext'}:
+            return
+        ticket = str(uuid.UUID(msg.pop('id')))
+        name = 'crew-provider-'+str(uuid.uuid4())
+        async with resolver_connection() as (control,resolver):
+            resolver.write(ticket.encode()+b'\n')
+            await resolver.drain()
+            member = json.loads(await control.readline())
+            recovery = member.pop('purpose') == 'recovery'
+            launch_marker = root / (ticket+'.launch')
+            record_runner(launch_marker,name)
+            pinned = None
+            confirmed = True
+            result = None
+            try:
+                if member['engine'] in {'codex','claude'}:
+                    pinned = pin_state(cfg,member,name)
+                # Only root-controlled ancestors select the bind. Pin its inode
+                # until backend death has been confirmed.
+                mount = str(pinned[2]) if pinned else None
+                async with member_runner(name,mount,recovery) as proc:
+                    if reader.at_eof():
+                        result = None
+                    else:
+                        resolver.write(b'consume\n')
+                        await resolver.drain()
+                        scope = json.loads(await control.readline())
+                        if scope['member'] != member or hashlib.sha256(msg['text'].encode()).hexdigest() != scope.pop('promptDigest'):
+                            raise ValueError()
+                        result = await exchange(proc,{**msg,**scope},reader,control)
+            except UnconfirmedRunnerDeath:
+                confirmed = False
+                raise
+            finally:
+                try:
+                    if confirmed:
+                        if pinned:
+                            if not os.path.samestat(os.fstat(pinned[0]),pinned[2].lstat()):
+                                raise RuntimeError()
+                            pinned[1].unlink()
+                        # Codex holds the native admission row until this response
+                        # closes. Release that reader before asking SQL to record death.
+                        try:
+                            if result:
+                                writer.write(result)
+                                await writer.drain()
+                        finally:
+                            writer.close()
+                            await acknowledge_death(cfg,ticket)
+                            launch_marker.unlink()
+                finally:
+                    if pinned:
+                        os.close(pinned[0])
+
+    async def turn(reader, writer):
+        try:
+            if peer_uid(writer) != cfg.supervisor_uid:
                 return
             async with asyncio.timeout(3):
                 msg = json.loads(await reader.readline())
                 if msg == {'purpose':'health'}:
-                    control, resolver = await asyncio.open_unix_connection(cfg.resolver_socket)
-                    resolver.write(b'health\n')
-                    await resolver.drain()
-                    if await control.readline() == b'available\n':
-                        writer.write(b'available\n')
-                        await writer.drain()
+                    await health(writer)
                     return
-            if quota.locked():
+            if not isinstance(msg,dict) or quota.locked():
                 return
-            async with quota, asyncio.timeout(170):
-                qualify = msg.get('purpose') == 'qualify'
-                recovery = False
-                if qualify:
-                    if set(msg) - {'purpose','engine'} or msg.get('engine','pi') not in {'pi','claude','codex','cursor','opencode'}:
-                        return
-                    if msg.get('engine') in {'claude','codex'} and not cfg.state_dir:
-                        return
-                    payload = {'purpose':'qualify'}
+            async with quota,asyncio.timeout(170):
+                if msg.get('purpose') == 'qualify':
+                    result = await qualify(reader,msg)
+                    if result:
+                        writer.write(result)
+                        await writer.drain()
                 else:
-                    if set(msg) - {'id','text','checkpoint','projectContext'}:
-                        return
-                    ticket = str(uuid.UUID(msg.pop('id')))
-                    control, resolver = await asyncio.open_unix_connection(cfg.resolver_socket, limit=98304)
-                    peer = resolver.get_extra_info('socket')
-                    _, controller, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                    if controller != cfg.controller_uid:
-                        return
-                    resolver.write(ticket.encode()+b'\n')
-                    await resolver.drain()
-                    member = json.loads(await control.readline())
-                    recovery = member.pop('purpose') == 'recovery'
-                    if root is None:
-                        raise RuntimeError()
-                    path = root / (ticket+'.launch')
-                    record_runner(path,name)
-                    launch_marker = path
-                    if member['engine'] in {'codex','claude'}:
-                        pinned = pin_state(cfg,member,name)
-                mount = None
-                if pinned:
-                    # The engine resolves binds in its host namespace. This
-                    # pathname has only root-controlled ancestors. Pin its inode
-                    # through teardown and verify identity before lifting the fence.
-                    mount = str(pinned[2])
-                proc = await asyncio.create_subprocess_exec(*invocation(cfg, name, True, mount, recovery),
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, limit=5*1024*1024)
-                if await proc.stdout.readline() != b'ready\n':
-                    return
-                if reader.at_eof():
-                    return
-                if not qualify:
-                    resolver.write(b'consume\n')
-                    await resolver.drain()
-                    scope = json.loads(await control.readline())
-                    if scope['member'] != member or hashlib.sha256(msg['text'].encode()).hexdigest() != scope.pop('promptDigest'):
-                        return
-                    if reader.at_eof() or control.at_eof():
-                        return
-                    payload = {**msg, **scope}
-                    tasks.append(asyncio.create_task(control.read(1)))
-                proc.stdin.write(json.dumps(payload, separators=(',', ':')).encode()+b'\n')
-                await proc.stdin.drain()
-                proc.stdin.close()
-                tasks.append(asyncio.create_task(reader.read(1)))
-                output = asyncio.create_task(proc.stdout.readline())
-                tasks.append(output)
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                if done == {output} and await proc.wait() == 0:
-                    result = output.result()
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, TimeoutError):
+                    await run_turn(reader,writer,msg)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,TimeoutError):
             pass
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if resolver:
-                resolver.close()
-            try:
-                if proc:
-                    await stop_runner(cfg,proc,name)
-                if pinned:
-                    if not os.path.samestat(os.fstat(pinned[0]),pinned[2].lstat()):
-                        raise RuntimeError()
-                    pinned[1].unlink()
-                if result:
-                    writer.write(result)
-                    await writer.drain()
-                    writer.close()
-                if launch_marker:
-                    await acknowledge_death(cfg,ticket)
-                    launch_marker.unlink()
-            finally:
-                if pinned:
-                    os.close(pinned[0])
-                writer.close()
+            writer.close()
 
     if cfg.turn_socket:
         with contextlib.suppress(FileNotFoundError):

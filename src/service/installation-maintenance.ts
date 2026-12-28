@@ -7,8 +7,8 @@ const state = z.strictObject({ phase: z.enum(["open", "held"]), holdId: z.uuid()
 const columns = 'phase,hold_id AS "holdId",purpose';
 
 /** An admission check only. Existing work may complete while maintenance is held. */
-export async function maintenanceAdmissionOpen(db: Pool | PoolClient | Client) {
-  return Boolean((await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open'")).rowCount);
+export async function maintenanceAdmissionOpen(db: Pool | PoolClient | Client, lock?: "share") {
+  return Boolean((await db.query(`SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' ${lock === "share" ? "FOR SHARE" : ""}`)).rowCount);
 }
 
 /** Private operator control. A hold is neither a process-death certificate nor

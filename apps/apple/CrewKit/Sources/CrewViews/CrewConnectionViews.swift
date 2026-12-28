@@ -195,6 +195,7 @@ private struct ProviderAccountForm: View {
         .opacity(scenePhase == .active ? 1 : 0)
         .privacySensitive()
         .navigationTitle(provider)
+        .toolbar { Button("Refresh status") { Task { await workspace.refreshProviderAccounts() } } }
         .onDisappear { fields.removeAll() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { fields.removeAll() } }
         .onChange(of: workspace.server) { fields.removeAll(); selected.removeAll() }

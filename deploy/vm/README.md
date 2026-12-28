@@ -638,8 +638,7 @@ rotation. The database rejects a subsequent write under a retired version.
 
 Configure the gateway and controller systemd drop-ins to reset LoadCredential, repeat the
 gateway.json mapping, and load crew-provider-key-v2 from its protected path.
-Set CREW_PROVIDER_KEY_VERSION=2 in gateway.env and provider-controller.env, reload systemd, and restart the
-gateway. Verify a disposable slot save with the new version before retiring the
+Reload systemd and restart the gateway and controller. The gateway uses the version committed in the database. Verify a disposable slot save with the new version before retiring the
 old file. Use the corresponding version number for later rotations.
 
 ### Prepare the paired gateway database

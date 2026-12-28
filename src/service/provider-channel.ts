@@ -1,3 +1,5 @@
+import {providerEngines} from "./provider-bindings.ts";
+import type {ResolvedTemplate} from "./provider-templates.ts";
 import {createConnection} from "node:net";
 import {once} from "node:events";
 import {authenticateUnixPeer} from "./unix-peer.ts";
@@ -39,18 +41,19 @@ export async function recoverManagedProposal(...args:Parameters<typeof exchange>
   return result;
 }
 
-export async function qualifyManagedLauncher(path: string, engine?: string) {
+export async function qualifyManagedLauncher(path: string, template?: ResolvedTemplate) {
   const socket = createConnection({path,signal:AbortSignal.timeout(15000)});
   socket.on("error",() => {});
   try {
     await once(socket,"connect");
     await authenticateUnixPeer(socket,[0],process.env.CREW_PROVIDER_PEER_HELPER);
-    socket.write(JSON.stringify(engine ? {purpose:"qualify",engine} : {purpose:"health"})+"\n");
+    socket.write(JSON.stringify(template ? {purpose:"qualify",engine:providerEngines[template.provider],template} : {purpose:"health"})+"\n");
     let reply = "";
     for await (const chunk of socket) {
-      if (reply.length + chunk.length > 32) throw new Error("managed_launcher_unavailable");
+      if (reply.length + chunk.length > 33) throw new Error("managed_launcher_unavailable");
       reply += chunk.toString("ascii");
     }
-    if (reply !== (engine ? "qualified\n" : "available\n")) throw new Error("managed_launcher_unavailable");
+    if (template ? reply !== "qualified\n" : !/^[0-9a-f]{32}\n$/.test(reply)) throw new Error("managed_launcher_unavailable");
+    return reply.trim();
   } finally { socket.destroy(); }
 }
