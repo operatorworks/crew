@@ -114,7 +114,7 @@ test("fresh provider save activates a leased poller and completes one isolated f
      if(!choice)await delay(250);
    }
    assert.ok(choice,provider+" fixture became ready");
-   const created=await fetch(base+"/v1/members",{method:"POST",headers:{authorization:header},
+   const created:Response=await fetch(base+"/v1/members",{method:"POST",headers:{authorization:header},
      body:JSON.stringify({engine,profile:choice.profile,requestId:randomUUID()})});
    assert.equal(created.status,201);
    const hosted=await created.json();
