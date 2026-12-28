@@ -6853,6 +6853,10 @@
                     "type": "string",
                     "pattern": "^[a-z][a-zA-Z0-9]{0,39}$"
                   }
+                },
+                "policyDigest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
                 }
               },
               "required": [
@@ -6860,7 +6864,8 @@
                 "id",
                 "model",
                 "validation",
-                "secretFields"
+                "secretFields",
+                "policyDigest"
               ],
               "additionalProperties": false
             }
@@ -7010,12 +7015,12 @@
           "secrets": {
             "type": "object",
             "propertyNames": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9]{0,39}$"
             },
             "additionalProperties": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "pattern": "^[!-~]{1,4096}$"
             }
           }
         },
@@ -7043,12 +7048,17 @@
           "templateId": {
             "type": "string",
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+          },
+          "policyDigest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "required": [
           "expectedRevision",
           "operationId",
-          "templateId"
+          "templateId",
+          "policyDigest"
         ],
         "additionalProperties": false
       },
@@ -7857,6 +7867,20 @@
                   ]
                 },
                 "profile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^\\u0000]*$",
+                  "x-maxUtf8Bytes": 128
+                },
+                "provider": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[^\\u0000]*$",
+                  "x-maxUtf8Bytes": 32
+                },
+                "model": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128,

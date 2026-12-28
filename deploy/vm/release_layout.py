@@ -397,6 +397,10 @@ def render_caddyfile(hostname: str) -> bytes:
     admin off
 }}
 {hostname} {{
+    @providerSettings path /v1/provider-settings /v1/provider-settings/*
+    request_body @providerSettings {{
+        max_size 98304
+    }}
     handle /v1/* {{
         reverse_proxy 127.0.0.1:{GATEWAY_PORT} {{
             flush_interval -1

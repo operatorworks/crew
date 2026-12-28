@@ -154,11 +154,11 @@ public actor NativeREST {
             try await client.saveProvider(.init(path: .init(provider: provider), body: .json(body))).accepted.body.json
         }
     }
-    public func testProvider(_ name: String, template: String, revision: Int, operation: String) async throws -> Components.Schemas.ProviderOperationResponse {
+    public func testProvider(_ name: String, template: String, policyDigest: String, revision: Int, operation: String) async throws -> Components.Schemas.ProviderOperationResponse {
         guard let provider = Operations.TestProvider.Input.Path.ProviderPayload(rawValue: name) else { throw CrewFailure.invalidInput }
         return try await perform(mutation: true) { client in
             try await client.testProvider(.init(path: .init(provider: provider),
-                body: .json(.init(expectedRevision: revision, operationId: operation, templateId: template)))).accepted.body.json
+                body: .json(.init(expectedRevision: revision, operationId: operation, templateId: template, policyDigest: policyDigest)))).accepted.body.json
         }
     }
     public func removeProvider(_ name: String, revision: Int, operation: String) async throws -> Components.Schemas.ProviderOperationResponse {

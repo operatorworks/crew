@@ -14,7 +14,7 @@ CREATE TABLE birbcrew_ts.provider_secrets (
     slot_id uuid NOT NULL,
     wrapping_version integer NOT NULL CHECK (wrapping_version > 0),
     nonce bytea NOT NULL CHECK (octet_length(nonce) = 12),
-    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 1 AND 16384),
+    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 1 AND 98304),
     tag bytea NOT NULL CHECK (octet_length(tag) = 16),
     PRIMARY KEY (owner_id, provider),
     FOREIGN KEY (owner_id, provider, revision, slot_id)
@@ -28,6 +28,7 @@ CREATE TABLE birbcrew_ts.provider_models (
     slot_id uuid NOT NULL,
     template_id text NOT NULL,
     model text NOT NULL,
+    policy_digest text NOT NULL CHECK (policy_digest ~ '^[0-9a-f]{64}$'),
     engine text NOT NULL CHECK (engine IN ('codex','claude','pi','cursor','opencode')),
     profile text NOT NULL UNIQUE CHECK (profile ~ '^managed-[0-9a-f]{64}$'),
     status text NOT NULL CHECK (status IN ('stored','checking','ready','invalid_credential','unsupported_runtime','unavailable')),
@@ -38,6 +39,14 @@ CREATE TABLE birbcrew_ts.provider_models (
     FOREIGN KEY (owner_id, provider, revision, slot_id)
         REFERENCES birbcrew_ts.provider_settings(owner_id, provider, revision, slot_id)
 );
+
+CREATE TABLE birbcrew_ts.provider_consumed_operations (
+    owner_id text NOT NULL,
+    operation_id uuid NOT NULL,
+    PRIMARY KEY (owner_id, operation_id)
+);
+CREATE TRIGGER recovery_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+    ON birbcrew_ts.provider_consumed_operations FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_active_installation();
 
 CREATE TABLE birbcrew_ts.provider_operations (
     owner_id text NOT NULL,

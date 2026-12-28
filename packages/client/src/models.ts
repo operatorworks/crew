@@ -9,6 +9,7 @@ export const qualifiedModelSchema = z.strictObject({ profileId: utf8Text(128).mi
 const registeredProfile = z.strictObject({
   engine: z.enum(["pi", "claude", "codex", "cursor", "opencode"]),
   profile: utf8Text(128).min(1),
+  provider: utf8Text(32).min(1).optional(), model: utf8Text(128).min(1).optional(),
 });
 
 const hostedTurn = z.strictObject({

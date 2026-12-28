@@ -7875,6 +7875,8 @@ extension Components {
                 public var validation: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload
                 /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/secretFields`.
                 public var secretFields: [Swift.String]
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/policyDigest`.
+                public var policyDigest: Swift.String
                 /// Creates a new `TemplatesPayloadPayload`.
                 ///
                 /// - Parameters:
@@ -7883,18 +7885,21 @@ extension Components {
                 ///   - model:
                 ///   - validation:
                 ///   - secretFields:
+                ///   - policyDigest:
                 public init(
                     provider: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ProviderPayload,
                     id: Swift.String,
                     model: Swift.String,
                     validation: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload,
-                    secretFields: [Swift.String]
+                    secretFields: [Swift.String],
+                    policyDigest: Swift.String
                 ) {
                     self.provider = provider
                     self.id = id
                     self.model = model
                     self.validation = validation
                     self.secretFields = secretFields
+                    self.policyDigest = policyDigest
                 }
                 public enum CodingKeys: String, CodingKey {
                     case provider
@@ -7902,6 +7907,7 @@ extension Components {
                     case model
                     case validation
                     case secretFields
+                    case policyDigest
                 }
                 public init(from decoder: any Swift.Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -7925,12 +7931,17 @@ extension Components {
                         [Swift.String].self,
                         forKey: .secretFields
                     )
+                    self.policyDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .policyDigest
+                    )
                     try decoder.ensureNoAdditionalProperties(knownKeys: [
                         "provider",
                         "id",
                         "model",
                         "validation",
-                        "secretFields"
+                        "secretFields",
+                        "policyDigest"
                     ])
                 }
             }
@@ -8271,25 +8282,31 @@ extension Components {
             public var operationId: Swift.String
             /// - Remark: Generated from `#/components/schemas/testProvider_body/templateId`.
             public var templateId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/testProvider_body/policyDigest`.
+            public var policyDigest: Swift.String
             /// Creates a new `TestProviderBody`.
             ///
             /// - Parameters:
             ///   - expectedRevision:
             ///   - operationId:
             ///   - templateId:
+            ///   - policyDigest:
             public init(
                 expectedRevision: Swift.Int,
                 operationId: Swift.String,
-                templateId: Swift.String
+                templateId: Swift.String,
+                policyDigest: Swift.String
             ) {
                 self.expectedRevision = expectedRevision
                 self.operationId = operationId
                 self.templateId = templateId
+                self.policyDigest = policyDigest
             }
             public enum CodingKeys: String, CodingKey {
                 case expectedRevision
                 case operationId
                 case templateId
+                case policyDigest
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -8305,10 +8322,15 @@ extension Components {
                     Swift.String.self,
                     forKey: .templateId
                 )
+                self.policyDigest = try container.decode(
+                    Swift.String.self,
+                    forKey: .policyDigest
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "expectedRevision",
                     "operationId",
-                    "templateId"
+                    "templateId",
+                    "policyDigest"
                 ])
             }
         }
@@ -9862,21 +9884,33 @@ extension Components {
                 public var engine: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload.EnginePayload
                 /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/profile`.
                 public var profile: Swift.String
+                /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/provider`.
+                public var provider: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/model`.
+                public var model: Swift.String?
                 /// Creates a new `RegisteredProfilesPayloadPayload`.
                 ///
                 /// - Parameters:
                 ///   - engine:
                 ///   - profile:
+                ///   - provider:
+                ///   - model:
                 public init(
                     engine: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload.EnginePayload,
-                    profile: Swift.String
+                    profile: Swift.String,
+                    provider: Swift.String? = nil,
+                    model: Swift.String? = nil
                 ) {
                     self.engine = engine
                     self.profile = profile
+                    self.provider = provider
+                    self.model = model
                 }
                 public enum CodingKeys: String, CodingKey {
                     case engine
                     case profile
+                    case provider
+                    case model
                 }
                 public init(from decoder: any Swift.Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -9888,9 +9922,19 @@ extension Components {
                         Swift.String.self,
                         forKey: .profile
                     )
+                    self.provider = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .provider
+                    )
+                    self.model = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .model
+                    )
                     try decoder.ensureNoAdditionalProperties(knownKeys: [
                         "engine",
-                        "profile"
+                        "profile",
+                        "provider",
+                        "model"
                     ])
                 }
             }

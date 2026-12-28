@@ -71,6 +71,10 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.unauthenticated
         }
         guard response.status.code == success else {
+            if operationID == "saveProvider", response.status.code == 503, let responseBody,
+               let bytes = try? await Data(collecting: responseBody, upTo: 4096),
+               let fields = try? JSONDecoder().decode([String: String].self, from: bytes),
+               fields["error"] == "provider_configuration_unavailable" { throw CrewFailure.providerConfigurationUnavailable }
             if operationID == "generateImage" || operationID == "uploadImage" {
                 guard let responseBody,
                       let bytes = try? await Data(collecting: responseBody, upTo: 4096),

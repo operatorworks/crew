@@ -26,7 +26,7 @@ struct CrewAgentForm: View {
                         Text(verbatim: model.modelId.rawValue).tag(model.profileId)
                     }
                     ForEach(workspace.registeredProfiles, id: \.self) { entry in
-                        Text(verbatim: entry.engine.rawValue + " · " + entry.profile).tag(entry.engine.rawValue + ":" + entry.profile)
+                        Text(verbatim: (entry.provider ?? entry.engine.rawValue) + " · " + (entry.model ?? entry.profile)).tag(entry.engine.rawValue + ":" + entry.profile)
                     }
                     ForEach(workspace.imageModels, id: \.profile) { model in
                         Text(verbatim: model.state == .ready ? model.label : model.label + " · " + (model.reason ?? model.state.rawValue))

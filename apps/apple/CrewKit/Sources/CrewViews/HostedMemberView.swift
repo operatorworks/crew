@@ -32,9 +32,9 @@ struct HostedMemberView: View {
                 if text.utf8.count > messageLimit {
                     Text("Message exceeds the limit of \(messageLimit) UTF-8 bytes.")
                 }
-                Button("Send") { Task { await send() } }.disabled(busy || text.isEmpty || text.utf8.count > messageLimit)
+                Button("Send") { Task { await send() } }.disabled(busy || !canSend || text.isEmpty || text.utf8.count > messageLimit)
             } else {
-                if let retryText { Button("Retry same message") { Task { await submit(retryText) } }.disabled(busy) }
+                if let retryText { Button("Retry same message") { Task { await submit(retryText) } }.disabled(busy || !canSend) }
                 Button("Check response") { Task { await check() } }.disabled(busy)
             }
             if !conversation.isEmpty {
@@ -52,6 +52,10 @@ struct HostedMemberView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             } while !Task.isCancelled
         }
+    }
+
+    private var canSend: Bool {
+        workspace.registeredProfiles.contains { $0.profile == member.profile && $0.engine.rawValue == member.engine.rawValue }
     }
 
     private var messageLimit: Int { member.requestTextBytes ?? 16_384 }

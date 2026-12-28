@@ -635,3 +635,24 @@ private actor StorageGate {
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: "hello").reply == "done")
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request).status == .completed)
 }
+
+@Test func providerKeyUsesPairedHTTPSAndReconcilesALostReplyWithGET() async throws {
+    let fixture = try NativeFixtures.load(), id = UUID().uuidString.lowercased()
+    let vault = TestVault(try active(fixture))
+    let body = Components.Schemas.SaveProviderBody(expectedRevision: 0, operationId: id, templateIds: ["fixture"],
+        secrets: .init(additionalProperties: ["apiKey": "synthetic-provider-sentinel"]))
+    let http = TestHTTP { call in
+        if call.operation == "saveProvider" { throw CrewFailure.unavailable }
+        #expect(call.operation == "providerOperation" && call.body == nil)
+        return try json(200, JSONSerialization.data(withJSONObject: ["operationId": id, "provider": "openai", "revision": 1, "status": "stored"]))
+    }
+    let rest = NativeREST(session: try session(vault), transport: http)
+    await #expect(throws: CrewFailure.unknownOutcome) { try await rest.saveProvider("openai", body: body) }
+    #expect(try await rest.providerOperation(id).operationId == id)
+    let loopback = CredentialSession(endpoint: try CrewEndpoint("http://127.0.0.1:8123", allowLoopbackFixture: true),
+        vault: vault, digest: credentialDigest, secret: { String(repeating: "A", count: 43) })
+    let insecure = NativeREST(session: loopback, transport: http)
+    await #expect(throws: CrewFailure.invalidInput) { try await insecure.saveProvider("openai", body: body) }
+    #expect(await http.calls.map(\.operation) == ["saveProvider", "providerOperation"])
+    #expect(await vault.writes == 0)
+}

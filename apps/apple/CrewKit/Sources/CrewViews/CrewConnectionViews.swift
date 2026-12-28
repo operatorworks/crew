@@ -86,7 +86,7 @@ struct CrewSettingsView: View {
                 }
                 Section("Provider accounts") {
                     if let accounts = workspace.providerAccounts {
-                        ForEach(Array(Set(accounts.templates.map { $0.provider.rawValue })).sorted(), id: \.self) { provider in
+                        ForEach(Array(Set(accounts.templates.map { $0.provider.rawValue } + accounts.slots.filter { !$0.disconnected }.map { $0.provider.rawValue })).sorted(), id: \.self) { provider in
                             NavigationLink(provider) {
                                 ProviderAccountForm(workspace: workspace, provider: provider, accounts: accounts)
                             }
@@ -163,7 +163,7 @@ private struct ProviderAccountForm: View {
                         if let slot, case .case2(let budget) = template.validation, model.status == .stored {
                             Text("One paid request, up to \(budget.maxInputTokens) input and \(budget.maxOutputTokens) output tokens.")
                             Button("Test connection") {
-                                Task { await workspace.changeProvider(provider, revision: slot.revision, action: .test(template: template.id)) }
+                                Task { await workspace.changeProvider(provider, revision: slot.revision, action: .test(template: template.id, policyDigest: template.policyDigest)) }
                             }.disabled(workspace.busy)
                         }
                     }
@@ -186,8 +186,11 @@ private struct ProviderAccountForm: View {
                     Task { await workspace.changeProvider(provider, revision: slot.revision, action: .disconnect) }
                 }.disabled(workspace.busy)
             }
+            if let notice = workspace.providerNotice { Text(verbatim: notice) }
             if let error = workspace.error { Text(verbatim: error) }
         }
+        .opacity(scenePhase == .active ? 1 : 0)
+        .privacySensitive()
         .navigationTitle(provider)
         .onDisappear { fields.removeAll() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { fields.removeAll() } }

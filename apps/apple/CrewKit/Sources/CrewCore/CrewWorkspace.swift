@@ -55,6 +55,7 @@ import OpenAPIRuntime
     private var commands: NativeCommands?
     private var screens: [String: JobScreenModel] = [:]
     public private(set) var providerAccounts: Components.Schemas.ProviderSettingsResponse?
+    public private(set) var providerNotice: String?
     private var providerOperationKey: String?
     private var generation = 0
     private var notificationReadRequest = 0
@@ -262,8 +263,14 @@ import OpenAPIRuntime
         let expected = generation
         do {
             if let pending = UserDefaults.standard.string(forKey: key) {
-                do { _ = try await rest.providerOperation(pending) }
-                catch CrewFailure.notFound { /* Refresh the current revision after a lost or expired receipt. */ }
+                do {
+                    let receipt = try await rest.providerOperation(pending)
+                    guard expected == generation else { return }
+                    providerNotice = receipt.status.rawValue == "revision_conflict" ? "Another edit changed this account. Review its settings before submitting again." : "Provider operation: " + receipt.status.rawValue
+                } catch CrewFailure.notFound {
+                    guard expected == generation else { return }
+                    providerNotice = "The server has no receipt for this operation. Review the current revision before submitting again."
+                }
                 if UserDefaults.standard.string(forKey: key) == pending { UserDefaults.standard.removeObject(forKey: key) }
             }
             let settings = try await rest.providerSettings()
@@ -273,7 +280,7 @@ import OpenAPIRuntime
     }
     public enum ProviderAction {
         case save(templates: [String], secrets: [String: String])
-        case test(template: String)
+        case test(template: String, policyDigest: String)
         case disconnect
     }
 
@@ -282,19 +289,26 @@ import OpenAPIRuntime
         let expected = generation, id = UUID().uuidString.lowercased()
         busy = true
         defer { if generation == expected { busy = false } }
+        providerNotice = nil
         UserDefaults.standard.set(id, forKey: key)
         do {
             switch action {
             case .save(let templates, let secrets):
                 _ = try await rest.saveProvider(name, body: .init(expectedRevision: revision, operationId: id,
                     templateIds: templates, secrets: .init(additionalProperties: secrets)))
-            case .test(let template):
-                _ = try await rest.testProvider(name, template: template, revision: revision, operation: id)
+            case .test(let template, let policyDigest):
+                _ = try await rest.testProvider(name, template: template, policyDigest: policyDigest, revision: revision, operation: id)
             case .disconnect:
                 _ = try await rest.removeProvider(name, revision: revision, operation: id)
             }
             if UserDefaults.standard.string(forKey: key) == id { UserDefaults.standard.removeObject(forKey: key) }
-        } catch { report(error, expected: expected) }
+        } catch {
+            guard generation == expected else { return }
+            providerNotice = JobPresentation.failure(error)
+            if let failure = error as? CrewFailure, failure != .unknownOutcome && failure != .conflict,
+               UserDefaults.standard.string(forKey: key) == id { UserDefaults.standard.removeObject(forKey: key) }
+            report(error, expected: expected)
+        }
         guard generation == expected else { return }
         await refreshProviderAccounts()
         if generation == expected { await refresh() }
@@ -561,7 +575,7 @@ import OpenAPIRuntime
         }
     }
     private func clearConnection() {
-        providerAccounts = nil; providerOperationKey = nil
+        providerAccounts = nil; providerOperationKey = nil; providerNotice = nil
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
         suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
     }

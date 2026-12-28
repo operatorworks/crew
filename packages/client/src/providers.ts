@@ -14,17 +14,18 @@ export const providerTemplate = z.strictObject({
 export const providerSave = z.strictObject({
   expectedRevision: z.int().nonnegative(), operationId: z.uuid(),
   templateIds: z.array(identifier).min(1).max(32),
-  secrets: z.record(z.string(), z.string().min(1).max(4096)),
+  secrets: z.record(z.string().regex(/^[a-z][a-zA-Z0-9]{0,39}$/), z.string().regex(/^[!-~]{1,4096}$/)).refine(value => Object.keys(value).length <= 8),
 });
 
+const policyDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const revision = z.int().nonnegative();
 const slot = z.strictObject({provider:providerName,revision,disconnected:z.boolean()});
 const model = z.strictObject({provider:providerName,templateId:identifier,status:z.enum(["stored","checking","ready","invalid_credential","unsupported_runtime","unavailable"])});
 const receipt = z.strictObject({operationId:z.uuid(),provider:providerName,revision,status:z.enum(["stored","disconnected","checking","revision_conflict"])});
-export const providerTest = z.strictObject({expectedRevision:revision,operationId:z.uuid(),templateId:identifier});
+export const providerTest = z.strictObject({expectedRevision:revision,operationId:z.uuid(),templateId:identifier,policyDigest});
 const path = "/v1/provider-settings";
 export const providerRoutes = {
-  providerSettings:{method:"GET",path,response:z.strictObject({templates:z.array(providerTemplate),slots:z.array(slot),models:z.array(model)}),statuses:[200],command:false,native:true},
+  providerSettings:{method:"GET",path,response:z.strictObject({templates:z.array(providerTemplate.extend({policyDigest})),slots:z.array(slot),models:z.array(model)}),statuses:[200],command:false,native:true},
   providerOperation:{method:"GET",path:path+"/operations/{operationId}",response:receipt,statuses:[200],command:false,native:true},
   saveProvider:{method:"PUT",path:path+"/{provider}",body:providerSave,response:receipt,statuses:[202],command:true,native:true},
   testProvider:{method:"POST",path:path+"/{provider}/test",body:providerTest,response:receipt,statuses:[202],command:true,native:true},

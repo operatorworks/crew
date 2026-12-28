@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -35,6 +36,25 @@ from release_layout import (
     write_release_marker,
     write_runtime_marker,
 )
+
+
+def provision_provider_key(root):
+    directory = ensure_protected_directory(root, 'etc/crew-provider-credentials')
+    key = directory / 'crew-provider-key-v1'
+    if not key.exists():
+        with tempfile.NamedTemporaryFile(dir=directory, prefix='.provision-') as temporary:
+            temporary.write(os.urandom(32))
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.link(temporary.name, key)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    info = key.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size != 32:
+        raise ValueError('Provider wrapping credential has invalid ownership, mode or length')
 
 
 def main():
@@ -167,6 +187,7 @@ def main():
     # partially updated units under the previous deployment.json.
     for relative, (content, mode) in planned.items():
         validate_managed_destination(root, relative, content, mode, create_parents=False)
+    provision_provider_key(root)
     for relative, (content, mode) in planned.items():
         write_managed_file(root, relative, content, mode)
     manifest = build_deployment_manifest(

@@ -58,8 +58,8 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   await f.pool.query("INSERT INTO birbcrew_ts.provider_settings VALUES($1,'openai',1,$2)", [f.key.ownerId,slotId]);
   await f.pool.query("INSERT INTO birbcrew_ts.provider_secrets VALUES($1,'openai',1,$2,1,$3,$4,$5)",
     [f.key.ownerId,slotId,randomBytes(12),randomBytes(48),randomBytes(16)]);
-  await f.pool.query(`INSERT INTO birbcrew_ts.provider_models(owner_id,provider,revision,slot_id,template_id,engine,model,profile,status,lease_until)
-    VALUES($1,'openai',1,$2,'fixture','codex','fixture','managed-'||repeat('0',64),'ready',clock_timestamp()+interval '1 hour')`,[f.key.ownerId,slotId]);
+  await f.pool.query(`INSERT INTO birbcrew_ts.provider_models(owner_id,provider,revision,slot_id,template_id,engine,model,profile,policy_digest,status,lease_until)
+    VALUES($1,'openai',1,$2,'fixture','codex','fixture','managed-'||repeat('0',64),repeat('0',64),'ready',clock_timestamp()+interval '1 hour')`,[f.key.ownerId,slotId]);
 
   // 3. Perform controlled restore (accept -> bind history).
   const restore = await controlledRestore(t, f.pool);

@@ -68,7 +68,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       if (raw !== path) throw new NativeApiError(404,"not_found");
       if (!(request.method === "PUT" || request.method === "POST") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] ?? 0) !== 0))
         throw new NativeApiError(400,"invalid_input");
-      const input = request.method === "PUT" || request.method === "POST" ? await readBody(request,16384) : undefined;
+      const input = request.method === "PUT" || request.method === "POST" ? await readBody(request,98304) : undefined;
       const result = await auth.within(request.headers.authorization,(db,actor) =>
         providerSettings(db,actor.ownerId,request,path,input));
       return json(response,result.status,result.body);
@@ -142,8 +142,11 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
         return {status:200,body:await readModelCatalog(db)};
       }
       if (path === "/v1/hosted-profiles" && request.method === "GET") {
-        const { rows: registeredProfiles } = await db.query(`SELECT engine,name AS profile FROM (${phoneProfilesSql}) p ORDER BY engine,name`,[actor.ownerId]);
-        return {status:200,body:{registeredProfiles}};
+        const { rows: registeredProfiles } = await db.query(`SELECT p.engine,p.name AS profile,b.provider,b.model
+          FROM (${phoneProfilesSql}) p LEFT JOIN birbcrew_ts.provider_models b ON b.owner_id=$1 AND b.profile=p.name
+          ORDER BY p.engine,p.name`,[actor.ownerId]);
+        return {status:200,body:{registeredProfiles:registeredProfiles.map(({engine,profile,provider,model}) =>
+          ({engine,profile,...(provider && {provider,model})}))}};
       }
       const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
       if (revoke && request.method === "POST") {

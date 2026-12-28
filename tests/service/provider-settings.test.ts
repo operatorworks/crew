@@ -14,7 +14,9 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
   const dir = await mkdtemp(join(tmpdir(),"crew-provider-test-"));
   t.after(() => rm(dir,{recursive:true,force:true}));
   const file = join(dir,"templates.json");
-  await writeFile(file,JSON.stringify([{provider:"openai",id:"fixture",model:"fixture",validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:8,deadlineMs:5000},secretFields:["apiKey"]}]));
+  const policy = {provider:"openai",id:"fixture",model:"fixture",
+    validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:8,deadlineMs:5000},secretFields:["apiKey"]};
+  await writeFile(file,JSON.stringify([policy]));
   await writeFile(join(dir,"crew-provider-key-v1"),randomBytes(32),{mode:0o600});
   process.env.CREW_PROVIDER_TEMPLATES = file;
   process.env.CREDENTIALS_DIRECTORY = dir;
@@ -40,10 +42,17 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
     assert.ok(!(await r.text()).includes(sentinel));
   }
   assert.equal((await fetch(url+"/operations/"+winner,{headers:{authorization:other.header}})).status,404);
-  assert.equal((await put(a.header,"x".repeat(16385))).status,413);
-  const consent = await fetch(url+"/openai/test",{method:"POST",headers:{authorization:a.header},body:JSON.stringify({
-    expectedRevision:1,operationId:randomUUID(),templateId:"fixture"})});
-  assert.equal(consent.status,202);
+  assert.equal((await put(a.header,"x".repeat(98305))).status,413);
+  const settings = await (await fetch(url,{headers:{authorization:a.header}})).json();
+  const policyDigest = settings.templates[0].policyDigest;
+  const testConnection = () => fetch(url+"/openai/test",{method:"POST",headers:{authorization:a.header},
+    body:JSON.stringify({expectedRevision:1,operationId:randomUUID(),templateId:"fixture",policyDigest})});
+  await writeFile(file,JSON.stringify([{...policy,validation:{...policy.validation,maxOutputTokens:32}}]));
+  assert.equal((await testConnection()).status,400);
+  assert.equal((await pool.query("SELECT probe_consented_at FROM birbcrew_ts.provider_models")).rows[0].probe_consented_at,null);
+  await writeFile(file,JSON.stringify([policy]));
+  assert.equal((await testConnection()).status,202);
+  assert.equal((await testConnection()).status,409);
   assert.equal((await pool.query("SELECT probe_consented_at IS NOT NULL AND probe_consumed_at IS NULL AS waiting FROM birbcrew_ts.provider_models")).rows[0].waiting,true);
   const {rows:[model]} = await pool.query("SELECT profile FROM birbcrew_ts.provider_models WHERE owner_id=$1",[a.ownerId]);
   await pool.query("INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume) VALUES($1,'codex',$2,$3)",
@@ -56,6 +65,7 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
   assert.equal(await listed(a.header),0);
   // Model the poller's public readiness lease. No adapter or paid request runs in this fixture.
   await pool.query("UPDATE birbcrew_ts.provider_models SET status='ready',lease_until=clock_timestamp()+interval '10 seconds'");
+  assert.equal((await testConnection()).status,409);
   assert.equal(await listed(a.header),1);
   assert.equal(await listed(other.header),0);
   const spawn = {ownerId:a.ownerId,engine:"codex" as const,profile:model.profile,requestId:randomUUID()};
@@ -63,6 +73,9 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
   const member = await store.spawn(spawn);
   const removed = await fetch(url+"/openai",{method:"DELETE",headers:{authorization:a.header,"if-match":"1","idempotency-key":randomUUID()}});
   assert.equal(removed.status,202);
+  await pool.query("UPDATE birbcrew_ts.provider_operations SET expires_at=clock_timestamp() WHERE operation_id=$1",[winner]);
+  assert.equal((await fetch(url+"/operations/"+winner,{headers:{authorization:a.header}})).status,404);
+  assert.equal((await put(a.header,payload(winner))).status,409);
   assert.equal(await listed(a.header),0);
   assert.equal((await store.spawn(spawn)).memberId,member.memberId);
   await assert.rejects(store.spawn({...spawn,requestId:randomUUID()}));
