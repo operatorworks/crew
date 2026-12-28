@@ -64,7 +64,7 @@ struct CrewImagesView: View {
         models.first { $0.profile == member.profile }
     }
 
-    @State private var selected: Components.Schemas.GenerateImageResponse?
+    @State private var selectedCandidateID: String?
     @State private var change = ""
     private var generateVaries: Bool {
         guard let action = profile?.actions.generate else { return false }
@@ -185,8 +185,8 @@ struct CrewImagesView: View {
                             if let edit = profile?.actions.edit, let limits = edit.inputs, limits.min == 1,
                                editVaries,
                                limits.types.contains(where: { $0.rawValue == "image/png" }), (item.bytes ?? 0) <= limits.maxBytes {
-                                Button("Iterate on candidate \(item.slot + 1)") { selected = item; change = "" }
-                                if selected?.id == item.id {
+                                Button("Iterate on candidate \(item.slot + 1)") { selectedCandidateID = item.id; change = "" }
+                                if selectedCandidateID == item.id {
                                     TextField("Describe the change", text: $change, axis: .vertical)
                                     Button("Generate four variations") { Task { await derived(item, iterate: true) } }
                                         .disabled(sending || pending || profile?.state != .ready || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -249,7 +249,10 @@ struct CrewImagesView: View {
                         let page = try await rest.imageGenerations(member: member.memberId, before: pageStarts.last)
                         try Task.checkCancellation()
                         recent = page
-                    } catch { notice = "Unable to refresh images." }
+                    } catch {
+                        if Task.isCancelled { return }
+                        notice = "Unable to refresh images."
+                    }
                     do { try await Task.sleep(for: .seconds(3)) } catch { break }
                 }
             }
@@ -264,11 +267,16 @@ struct CrewImagesView: View {
             guard let draft = try await workspace.savedImageDraft(member: member.memberId) else { pending = false; return }
             let rest = try workspace.imageConnection()
             models = try await rest.imageModels()
-            prompt = draft.request.prompt
-            sources = draft.images.map { Source(data: $0) }
-            steps = draft.request.settings.steps.map(String.init) ?? ""
-            seed = draft.request.settings.seed.map(String.init) ?? ""
-            size = sizes.firstIndex { Int($0.width) == draft.request.settings.width && Int($0.height) == draft.request.settings.height } ?? 0
+            if let candidate = draft.request.selectedCandidate {
+                selectedCandidateID = candidate
+                change = draft.request.prompt
+            } else if draft.request.parentBatch == nil {
+                prompt = draft.request.prompt
+                sources = draft.images.map { Source(data: $0) }
+                steps = draft.request.settings.steps.map(String.init) ?? ""
+                seed = draft.request.settings.seed.map(String.init) ?? ""
+                size = sizes.firstIndex { Int($0.width) == draft.request.settings.width && Int($0.height) == draft.request.settings.height } ?? 0
+            }
             pending = draft.pending
             if pending {
                 try await workspace.submitImage(member: member.memberId, nil)
@@ -294,7 +302,7 @@ struct CrewImagesView: View {
             try await workspace.submitImage(member: member.memberId, request)
             pageStarts = []
             acceptedID = request.id
-            selected = nil
+            selectedCandidateID = nil
             notice = "Four candidates requested."
         } catch {
             await submissionFailed(error)
