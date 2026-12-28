@@ -1,0 +1,26 @@
+[Unit]
+Description=Crew host launcher for isolated provider validation
+ConditionPathExists=/etc/crew/provider-validation.env
+
+[Service]
+User=root
+Group=root
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/provider-validation.env
+RuntimeDirectory=crew-provider-validation
+StateDirectory=crew-provider-state
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I deploy/provider/validation-launcher.py --socket /run/crew-provider-validation/launcher.sock --controller-uid 2010 --controller-gid 2010 --state-dir /var/lib/crew-provider-state --runner-host-uid 2012 --turn-socket /run/crew-provider-validation/turn.sock --resolver-socket /run/crew-provider-controller/resolver.sock --supervisor-uid 2011 --supervisor-gid 2011 --installation ${CREW_INSTALLATION_ID} --vm-root-image ${CREW_PROVIDER_RUNNER_ROOT_IMAGE}
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

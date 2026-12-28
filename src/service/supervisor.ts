@@ -23,7 +23,7 @@ export const runnerResultSchema = z.discriminatedUnion("kind", [
     proposal: nativeProposal, usage: segmentUsage.optional() }),
 ]);
 
-export const launchSchema = turnRequestSchema.extend({ token: z.uuid(), execution: executionSchema, childId: z.uuid().optional() });
+export const launchSchema = turnRequestSchema.extend({ token: z.uuid(), managedPoller:z.uuid().optional(), execution: executionSchema, childId: z.uuid().optional() });
 export type Launch = z.infer<typeof launchSchema>;
 export const commandSchema = z.strictObject({
   id: z.uuid(), action: z.enum(["start", "stop"]), launch: launchSchema,

@@ -1,3 +1,5 @@
+import {issueRecoveryLaunch} from "./provider-turn.ts";
+import {runManagedLaunch} from "./provider-channel.ts";
 import { storeActivityFailure } from "./failure-type.ts";
 import { nativeProposal } from "./deferral.ts";
 import type { z } from "zod";
@@ -63,7 +65,7 @@ async function refuseMisroutedChild(children: ChildStore, key: ChildKey, taskQue
   if (!hasChildDriver(target.engine)) throw ApplicationFailure.nonRetryable("Only Pi runs delegated children so far", "ChildTargetError");
 }
 
-export function memberActivities(store: MemberStore, supervisor: Supervisor, profiles: ReadonlyMap<string, MemberProfile>, stateDir: string, engine: Conversation["engine"]) {
+export function memberActivities(store: MemberStore, supervisor: Supervisor, profiles: ReadonlyMap<string, MemberProfile>, stateDir: string, engine: Conversation["engine"], managed?:{profile:string;poller:string}) {
   const ledger = new ApprovalStore(store.pool);
   const children = new ChildStore(store.pool);
   return {
@@ -78,6 +80,17 @@ export function memberActivities(store: MemberStore, supervisor: Supervisor, pro
           continue;
         }
         const { conversation: member, token, checkpoint } = recovery;
+        if (member.profile.startsWith("managed-")) {
+          if (!managed || managed.profile !== member.profile || engine !== "claude") return null;
+          const id = await store.transaction(db => issueRecoveryLaunch(db,member,request.requestId,token,managed.poller));
+          if (!id) return null;
+          const result = await runManagedLaunch(id,request.text,checkpoint,undefined,signal);
+          if (result.kind !== "pending") return null;
+          const approval = await ledger.propose({ownerId:request.ownerId,conversationId:request.conversationId,
+            requestId:request.requestId,memberId:member.memberId,token,invocationId:request.requestId,
+            nativeCallId:result.proposal.nativeCallId,toolName:result.proposal.name,arguments:result.proposal.arguments},result.checkpoint,{recoverStopped:true});
+          return {kind:"pending",approval};
+        }
         const profile = profiles.get(member.profile);
         const tool = profile?.protectedTool ?? profile?.humanTool;
         const claude = profile?.claude;
@@ -93,6 +106,7 @@ export function memberActivities(store: MemberStore, supervisor: Supervisor, pro
       return null;
     },
     async executeChildSegment(key: ChildKey, resume?: Resume): Promise<{ kind: "complete" } | { kind: "pending"; approval: Approval }> {
+      if (managed) throw ApplicationFailure.nonRetryable("Managed child unavailable");
       const ctx = Context.current();
       const execution = ctx.info.workflowExecution;
       if (execution?.workflowId !== `birbcrew-ts/child/${key.childId}`) throw ApplicationFailure.nonRetryable("Incorrect child workflow");
@@ -153,12 +167,16 @@ export function memberActivities(store: MemberStore, supervisor: Supervisor, pro
       try {
         const workflow = ctx.info.workflowExecution;
         if (!workflow) throw ApplicationFailure.nonRetryable("Member turn requires a conversation workflow");
+        if (managed) {
+          const member = await store.getConversation({ownerId:request.ownerId,conversationId:request.conversationId});
+          if (resume || member.profile !== managed.profile || member.engine !== engine) throw ApplicationFailure.nonRetryable("Managed lane mismatch");
+        }
         const identity = { workflowRunId: workflow.runId, activityId: ctx.info.activityId, attempt: ctx.info.attempt };
         const turn = resume ? await store.beginResume(request, "approval" in resume ? resume.approval : null, identity) : await store.beginTurn(request, identity);
         if (turn.kind === "replay") return { kind: "complete", text: turn.reply };
         if (turn.kind === "pending" || turn.kind === "delegated") return turn;
         if (turn.kind === "uncertain") throw ApplicationFailure.nonRetryable("Native turn outcome unknown");
-        const result = await supervisor.start({...request, token:turn.token, execution:identity},ctx.cancellationSignal);
+        const result = await supervisor.start({...request, token:turn.token, execution:identity,...(managed && {managedPoller:managed.poller})},ctx.cancellationSignal);
         if (result.kind === "childDone") throw ApplicationFailure.nonRetryable("Invalid native parent response");
         return result;
       } catch (error) {

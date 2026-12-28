@@ -615,3 +615,45 @@ remote-byte corruption, idempotent retries, concurrent uploader exclusion,
 versioned/paginated retention and interrupted retirement, using actual age/Ed25519
 envelopes for twelve captured generations. It makes no cloud requests. Run with
 `BIRBCREW_TEST_AGE` set to the verified age executable.
+
+### Rotate the provider wrapping key
+
+Use the migration owner's private database connection for rotation. Keep the
+versioned key files in the installation credential directory. Provision the
+new version under a fresh filename with 32 random bytes, owned by root and
+mode 0600. Preserve previous files until all current envelopes verify.
+
+With provider writers stopped, run the following from the installed release,
+using its Node runtime. Supply BIRBCREW_DATABASE_URL through the operator's
+protected service configuration. The only argument is the new version number.
+
+```sh
+CREDENTIALS_DIRECTORY=/etc/crew-provider-credentials node src/service/provider-rotation.ts 2
+```
+
+The transaction locks the secret table, authenticates each old envelope,
+rewrites it, reads it back, and verifies the plaintext before commit. Repeating
+the same version verifies the stored envelopes. Failure rolls back the entire
+rotation. The database rejects a subsequent write under a retired version.
+
+Configure the gateway and controller systemd drop-ins to reset LoadCredential, repeat the
+gateway.json mapping, and load crew-provider-key-v2 from its protected path.
+Set CREW_PROVIDER_KEY_VERSION=2 in gateway.env and provider-controller.env, reload systemd, and restart the
+gateway. Verify a disposable slot save with the new version before retiring the
+old file. Use the corresponding version number for later rotations.
+
+### Prepare the paired gateway database
+
+Before starting or upgrading the paired gateway, run
+`node src/service/migrate.ts` from the release with BIRBCREW_DATABASE_URL
+supplied by the migration-owner credential. The paired gateway checks the
+installed schema at startup. Use separate unprivileged login roles for the
+gateway writer and controller resolver. Neither runtime login should own the
+database, schema or provider tables, or inherit the migration-owner role.
+
+Apply `deploy/vm/provider-roles.sql` with psql connected as the migration
+owner, passing the existing login names with `-v writer=...`,
+`-v resolver=...` and `-v supervisor=...`. The gateway and worker receive
+application DML grants. The controller receives the provider resolver grants. The writer can insert and discard
+encrypted slots. The resolver can read their envelopes and consume validation
+launches. Keep the migration-owner connection out of both services.

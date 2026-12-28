@@ -1,0 +1,33 @@
+[Unit]
+Description=Crew provider validation controller
+After=postgresql.service crew-provider-validation-launcher.service
+Requires=crew-provider-validation-launcher.service
+ConditionPathExists=/etc/crew/provider-controller.env
+
+[Service]
+User=crew-provider-controller
+Group=crew-provider-controller
+RuntimeDirectory=crew-provider-controller
+RuntimeDirectoryMode=0700
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/provider-controller.env
+Environment=CREW_PROVIDER_PEER_HELPER=/opt/crew/runtime/bin/job-peer-credentials
+Environment=CREW_PROVIDER_VALIDATION_SOCKET=/run/crew-provider-validation/launcher.sock
+LoadCredential=crew-provider-key-v1:/etc/crew-provider-credentials/crew-provider-key-v1
+ExecStart=/opt/crew/runtime/bin/node src/service/provider-controller.ts
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

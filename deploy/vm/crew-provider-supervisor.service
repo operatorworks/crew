@@ -1,0 +1,34 @@
+[Unit]
+Description=Crew managed member worker and supervisor
+Requires=crew-provider-controller.service
+After=crew-provider-controller.service crew-temporal.service
+ConditionPathExists=/etc/crew/provider-supervisor.env
+
+[Service]
+User=crew-provider-supervisor
+Group=crew-provider-supervisor
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/provider-supervisor.env
+Environment=CREW_PROVIDER_TURN_SOCKET=/run/crew-provider-validation/turn.sock
+Environment=CREW_PROVIDER_PEER_HELPER=/opt/crew/runtime/bin/job-peer-credentials
+StateDirectory=crew-provider-supervisor
+StateDirectoryMode=0700
+Environment=BIRBCREW_STATE_DIR=/var/lib/crew-provider-supervisor
+ExecStart=/opt/crew/runtime/bin/node src/service/cli.ts worker
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

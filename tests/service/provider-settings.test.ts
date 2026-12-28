@@ -5,6 +5,8 @@ import {mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
+import {reserveValidation,consumeValidation} from "../../src/service/provider-validation.ts";
+import {rotateProviderKeys} from "../../src/service/provider-rotation.ts";
 import {createDeviceGateway} from "../../src/service/device-api.ts";
 import {enrolled,nativeDatabase} from "./native-fixtures.ts";
 
@@ -43,6 +45,14 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
   }
   assert.equal((await fetch(url+"/operations/"+winner,{headers:{authorization:other.header}})).status,404);
   assert.equal((await put(a.header,"x".repeat(98305))).status,413);
+  const oldFile = join(dir,"crew-provider-key-v1");
+  const newFile = join(dir,"crew-provider-key-v2");
+  await writeFile(newFile,randomBytes(32),{mode:0o600});
+  await rotateProviderKeys(pool,2);
+  await rm(oldFile);
+  await rotateProviderKeys(pool,2);
+  assert.equal((await pool.query("SELECT wrapping_version FROM birbcrew_ts.provider_secrets")).rows[0].wrapping_version,2);
+  await assert.rejects(pool.query("UPDATE birbcrew_ts.provider_secrets SET wrapping_version=1"),/provider wrapping version unavailable/);
   const settings = await (await fetch(url,{headers:{authorization:a.header}})).json();
   const policyDigest = settings.templates[0].policyDigest;
   const testConnection = () => fetch(url+"/openai/test",{method:"POST",headers:{authorization:a.header},
@@ -55,6 +65,17 @@ test("paired settings serialize initial saves, redact receipts and revoke cipher
   assert.equal((await testConnection()).status,409);
   assert.equal((await pool.query("SELECT probe_consented_at IS NOT NULL AND probe_consumed_at IS NULL AS waiting FROM birbcrew_ts.provider_models")).rows[0].waiting,true);
   const {rows:[model]} = await pool.query("SELECT profile FROM birbcrew_ts.provider_models WHERE owner_id=$1",[a.ownerId]);
+  const idsForLaunch = await Promise.all([reserveValidation(store,model.profile),reserveValidation(store,model.profile)]);
+  const launches = idsForLaunch.filter((id): id is string => !!id);
+  assert.equal(launches.length,1);
+  const delivered = await Promise.all([consumeValidation(store,launches[0]),consumeValidation(store,launches[0])]);
+  assert.equal(delivered.filter(Boolean).length,1);
+  assert.ok(delivered.some(result => result?.secrets.apiKey === sentinel));
+  assert.equal(await reserveValidation(store,model.profile),undefined);
+  await writeFile(newFile,randomBytes(32));
+  await writeFile(join(dir,"crew-provider-key-v3"),randomBytes(32),{mode:0o600});
+  await assert.rejects(rotateProviderKeys(pool,3),/provider_secret_unavailable/);
+  assert.equal((await pool.query("SELECT version FROM birbcrew_ts.provider_wrapping_policy")).rows[0].version,2);
   await pool.query("INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume) VALUES($1,'codex',$2,$3)",
     [model.profile,randomBytes(32),randomUUID()]);
   const listed = async (authorization:string) => {

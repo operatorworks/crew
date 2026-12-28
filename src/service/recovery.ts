@@ -63,6 +63,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
  if(!await activate()) return;
+ await db.query("DELETE FROM birbcrew_ts.provider_turn_launches");
  await db.query("DELETE FROM birbcrew_ts.provider_models");
  await db.query("DELETE FROM birbcrew_ts.provider_secrets");
  await db.query("DELETE FROM birbcrew_ts.provider_operations");

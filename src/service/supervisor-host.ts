@@ -1,3 +1,7 @@
+import {issueTurnLaunch} from "./provider-turn.ts";
+import {runManagedLaunch} from "./provider-channel.ts";
+import {withNativeAdmission} from "./native-admission.ts";
+import {conversationContext} from "./memories.ts";
 import { assertContentWritable } from "./content-erasure-store.ts";
 import { assertTextVolumeRoot, pinTextStateLocation, registerTextLaunch } from "./text-state-location.ts";
 import { requestNativeStop } from "./native-admission.ts";
@@ -163,7 +167,9 @@ async function start(launch: Launch): Promise<SegmentResult> {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (conversation_id,request_id,token) DO NOTHING`,
         [...args, approval?.approvalId ?? null, digest, launch.execution.workflowRunId, launch.execution.activityId, launch.execution.attempt, launch.childId ?? null]);
       if (inserted.rowCount && location) await registerTextLaunch(db,conversation,launch,location.locationId);
-      return { kind: inserted.rowCount ? "launch" : "observe", continuation, resuming:!!(continuation || status.childResults) } as const;
+      const ticket = inserted.rowCount && status.conversation.profile.startsWith("managed-")
+        ? await issueTurnLaunch(db,status.conversation,launch) : undefined;
+      return { ticket, kind: inserted.rowCount ? "launch" : "observe", continuation, resuming:!!(continuation || status.childResults) } as const;
     });
     if (!("continuation" in admission)) return admission;
     if (admission.kind === "observe") {
@@ -174,6 +180,27 @@ async function start(launch: Launch): Promise<SegmentResult> {
         await delay(100);
       }
       throw new Error("Previous SDK launch outcome is uncertain");
+    }
+
+    if (admission.ticket) {
+      const ticket = admission.ticket;
+      const stop = new AbortController();
+      const disconnect = () => stop.abort();
+      process.once("disconnect",disconnect);
+      try {
+        const member = await transaction(inspect);
+        if (closing || member.kind !== "ready" ||
+            admission.resuming || launch.childId) throw new Error("managed_launch_unavailable");
+        const projectContext = isTextEngine(member.conversation.engine) ? undefined : await conversationContext(pool,member.conversation);
+        const result = await withNativeAdmission(pool,launch,AbortSignal.any([stop.signal,AbortSignal.timeout(170000)]),
+          signal => runManagedLaunch(ticket,launch.text,member.checkpoint,projectContext,signal));
+        if (result.kind !== "complete") throw new Error("Invalid managed turn result");
+        await recordSegmentUsage(pool, launch, result.usage, prices);
+        const text = await store.commitTurn({ownerId:launch.ownerId,conversationId:launch.conversationId,requestId:launch.requestId,token:launch.token,reply:result.text,checkpoint:result.checkpoint});
+        await pool.query("UPDATE birbcrew_ts.native_launches SET stopped=true WHERE conversation_id=$1 AND request_id=$2 AND token=$3",args);
+        if (location) await pool.query("UPDATE birbcrew_ts.text_runtime_cleanup_proofs SET confirmed_at=clock_timestamp() WHERE conversation_id=$1 AND request_id=$2 AND token=$3 AND location_id=$4", [...args,location.locationId]);
+        return {kind:"complete",text};
+      } finally { process.off("disconnect",disconnect); }
     }
 
     let reply: unknown;
@@ -253,7 +280,7 @@ async function start(launch: Launch): Promise<SegmentResult> {
       // Before the outcome commits: the model work happened even if that commit then fails.
       if (engineTraits[member.conversation.engine].meteredUsage) await recordSegmentUsage(pool, launch, result.usage, prices);
       if (result.kind === "delegated") {
-        if (childKey || continuation || member.childResults || member.conversation.engine !== "pi") throw new Error("Unexpected delegation");
+        if (childKey || continuation || member.childResults) throw new Error("Unexpected delegation");
         return {kind:"delegated",children:await children.delegate(member.conversation,requestId,token,result.proposals,result.checkpoint)};
       }
       if (result.kind === "pending") {

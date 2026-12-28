@@ -89,7 +89,7 @@
     "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts",
     "test:spark-live": "node spark/live/entry.mjs",
     "image-dispatcher": "node src/service/image-dispatcher.ts",
-    "test:provider-settings": "node --test tests/service/provider-settings.test.ts tests/service/provider-secrets.test.ts"
+    "test:provider-settings": "node --test tests/service/provider-settings.test.ts tests/service/provider-secrets.test.ts tests/service/provider-validator.test.ts"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",

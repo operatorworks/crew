@@ -1,3 +1,4 @@
+import {startProviderPollers} from "./provider-pollers.ts";
 import { contentErasureActivities, textLocationCleanupActivity } from "./content-erasure-activities.ts";
 import { textStateLocation } from "./text-state-location.ts";
 import { textCleanupQueue } from "./queues.ts";
@@ -102,6 +103,7 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
   const running: Promise<void>[] = [];
   let connection: NativeConnection | undefined;
   let supervisor;
+  let stopProviders: (()=>Promise<void>) | undefined;
   let clientConnection: Connection | undefined;
   let reconciler: ReturnType<typeof startDelegationReconciliation> | undefined;
   let erasureReconciler: ReturnType<typeof startContentErasureReconciliation> | undefined;
@@ -128,7 +130,9 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
       serve(await Worker.create({ connection, namespace, taskQueue:textCleanupQueue(locationId),
         activities:{cleanTextLocation:textLocationCleanupActivity(erasureStore,stateDir,locationId,engine)} }));
     }
-    if (profiles.size && configPath) supervisor = await startSupervisor(configPath, stateDir);
+    const managedSocket = process.env.CREW_PROVIDER_TURN_SOCKET;
+    if (managedSocket || (profiles.size && configPath)) supervisor = await startSupervisor(configPath ?? "", stateDir);
+    if (managedSocket && supervisor) stopProviders = await startProviderPollers(store,supervisor,connection,namespace,stateDir,managedSocket);
     for (const [profile, engines] of profiles) {
       for (const engine of engineSchema.options) {
         if (!engines[engine]) continue;
@@ -155,6 +159,7 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
     else await Promise.all(running);
   } finally {
     clearInterval(beats);
+    await stopProviders?.();
     const settled = Promise.all([reconciler?.stop(),erasureReconciler?.stop()]);
     try {
       const errors: unknown[] = [];

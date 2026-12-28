@@ -1,0 +1,82 @@
+import {access} from "node:fs/promises";
+import {constants} from "node:fs";
+import {goModelIdSchema} from "./go-models.ts";
+import {configureGo} from "./live-profiles.ts";
+import {recoverClaudeProposal} from "./claude.ts";
+import {memberProfiles,type MemberProfile} from "./profiles.ts";
+import {approvedAcp,checkRunnerTemplate} from "./provider-adapters.ts";
+import {providerEngines} from "./provider-bindings.ts";
+import {mkdir} from "node:fs/promises";
+import {checkpointSchema,conversationKey,turnRequestSchema,engineSchema,isTextEngine} from "./domain.ts";
+import {providerTemplate} from "@birbcrew/client/contract";
+import {z} from "zod";
+
+const command = z.strictObject({
+  template:providerTemplate.extend({policyDigest:z.string()}),
+  secrets:z.record(z.string(),z.string().regex(/^[!-~]{1,4096}$/)),
+  member:conversationKey.extend({memberId:z.uuid(),profile:z.string().regex(/^managed-[a-f0-9]{64}$/),engine:engineSchema}),
+  recoveryTool:z.enum(["record_work_item","choose_next_step"]).optional(),runId:z.uuid(),text:turnRequestSchema.shape.text,checkpoint:checkpointSchema.nullable(),projectContext:z.string().optional(),
+});
+
+if (import.meta.main) {
+  try {
+    process.stdout.write("ready\n");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      size += chunk.length;
+      if (size > 6*1024*1024) throw new Error();
+      chunks.push(chunk);
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString());
+    if (z.strictObject({purpose:z.literal("qualify")}).safeParse(data).success) {
+      await access(new URL("../../.proof/bin/member-launch",import.meta.url),constants.X_OK);
+      process.stdout.write("qualified\n");
+      process.exit(0);
+    }
+    const input = command.parse(data);
+    const {template,member,secrets} = input;
+    if (input.recoveryTool) {
+      if (member.engine !== "claude" || template.provider !== "anthropic" || Object.keys(secrets).length) throw new Error();
+      const result = await recoverClaudeProposal({text:input.text,checkpoint:input.checkpoint,threadId:member.conversationId,
+        runId:input.runId,signal:AbortSignal.timeout(15000)},{ownerId:member.ownerId,memberId:member.memberId,
+        stateDir:"/state",model:template.model,apiKey:"",baseUrl:"https://api.anthropic.com"},input.recoveryTool);
+      await new Promise<void>((resolve,reject) => process.stdout.write(JSON.stringify(result)+"\n",error => error ? reject(error) : resolve()));
+      process.exit(0);
+    }
+    await checkRunnerTemplate(template);
+    if (member.engine !== providerEngines[template.provider] || !template.secretFields.every(field => secrets[field]) ||
+        Object.keys(secrets).length !== template.secretFields.length) throw new Error();
+    const profile: MemberProfile = {accountId:member.profile};
+    switch (template.provider) {
+      case "opencode-go":
+        profile.pi = await configureGo(secrets.apiKey,fetch,goModelIdSchema.parse(template.model),member.conversationId);
+        break;
+      case "openai":
+        profile.codex = {model:template.model,apiKey:secrets.apiKey,authorize:async () => {}};
+        break;
+      case "anthropic":
+        profile.claude = {model:template.model,baseUrl:"https://api.anthropic.com",apiKey:secrets.apiKey};
+        break;
+      case "cursor":
+        profile.cursor = {model:template.model,apiKey:secrets.apiKey,cwd:"/tmp/workspace"};
+        break;
+      case "opencode": {
+        const policy = await approvedAcp(template);
+        profile.opencode = {model:template.model,cwd:"/tmp/workspace",executable:policy.executable,account:member.profile,
+          env:Object.fromEntries(Object.entries(policy.environment).map(([name,field]) => [name,secrets[field]]))};
+        break;
+      }
+    }
+    await mkdir("/tmp/workspace",{recursive:true,mode:0o700});
+    const location = isTextEngine(member.engine) ? {engine:member.engine,directory:"/tmp/workspace",locationId:member.conversationId} : undefined;
+    const driver = memberProfiles(new Map([[member.profile,profile]]),"/state",undefined,location).get(member.profile)?.[member.engine];
+    if (!driver) throw new Error();
+    const result = await driver({text:input.text,checkpoint:input.checkpoint,threadId:member.conversationId,
+      runId:input.runId,projectContext:input.projectContext,signal:AbortSignal.timeout(160000)},member);
+    if (result.kind !== "complete") throw new Error();
+    const output = JSON.stringify(result);
+    if (Buffer.byteLength(output) > 5*1024*1024 || Object.values(secrets).some(value => [JSON.stringify(value).slice(1,-1),Buffer.from(value).toString("base64"),Buffer.from(value).toString("hex")].some(form => output.includes(form)))) throw new Error();
+    process.stdout.write(output+"\n");
+  } catch { process.exitCode = 1; }
+}

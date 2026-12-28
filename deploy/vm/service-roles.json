@@ -45,6 +45,18 @@
       "role": "application",
       "workspace": false
     },
+    "crew-provider-controller.service": {
+      "role": "application",
+      "workspace": false
+    },
+    "crew-provider-supervisor.service": {
+      "role": "application",
+      "workspace": false
+    },
+    "crew-provider-validation-launcher.service": {
+      "role": "application",
+      "workspace": false
+    },
     "crew-runtime.service": {
       "role": "backend",
       "workspace": true

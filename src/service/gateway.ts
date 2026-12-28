@@ -558,7 +558,7 @@ async function main() {
     const pool = new Pool({connectionString:database});
     try {
       const store = new MemberStore(pool);
-      await store.migrate();
+      await store.requireCurrentSchema();
       const temporal = temporalSettings(process.env);
       const connection = Connection.lazy(await temporalConnectionOptions(temporal));
       const server = createDeviceGateway(store,new MemberClient(store,new Client({connection,namespace:temporal.namespace})));

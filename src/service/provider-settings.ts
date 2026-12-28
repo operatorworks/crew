@@ -1,49 +1,14 @@
 import {randomUUID} from "node:crypto";
-import {constants} from "node:fs";
-import {open,readFile} from "node:fs/promises";
-import {join} from "node:path";
+import {providerTemplates} from "./provider-templates.ts";
+import {installationKey} from "./provider-wrapping-key.ts";
 import type {IncomingMessage} from "node:http";
 import type {PoolClient} from "pg";
 import {z} from "zod";
 import {NativeApiError} from "./device-auth.ts";
-import {canonicalDigest} from "./canonical-json.ts";
 import {managedProfile,providerEngines} from "./provider-bindings.ts";
 import {sealProviderSecret} from "./provider-secrets.ts";
 
-import {providerName,providerTemplate,providerSave,providerTest} from "@birbcrew/client/contract";
-
-async function templates() {
-  const path = process.env.CREW_PROVIDER_TEMPLATES;
-  if (!path) return [];
-  try {
-    const list = z.array(providerTemplate).max(128).parse(JSON.parse(await readFile(path, "utf8")));
-    if (new Set(list.map(t => t.id)).size !== list.length ||
-        new Set(list.map(t => JSON.stringify([t.provider,t.model]))).size !== list.length) throw new Error();
-    for (const provider of providerName.options) {
-      if (new Set(list.filter(t => t.provider === provider).flatMap(t => t.secretFields)).size > 8) throw new Error();
-    }
-    return list.map(t => ({...t,policyDigest:canonicalDigest(t)}));
-  } catch {
-    throw new NativeApiError(503, "provider_configuration_unavailable");
-  }
-}
-
-async function installationKey() {
-  const directory = process.env.CREDENTIALS_DIRECTORY;
-  if (!directory) throw new NativeApiError(503,"provider_configuration_unavailable");
-  const version = Number(process.env.CREW_PROVIDER_KEY_VERSION ?? 1);
-  if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647)
-    throw new NativeApiError(503,"provider_configuration_unavailable");
-  let file;
-  try {
-    file = await open(join(directory,"crew-provider-key-v"+version),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size !== 32 || (stat.mode & 0o077) !== 0 ||
-        (stat.uid !== 0 && stat.uid !== process.getuid?.())) throw new NativeApiError(503,"provider_configuration_unavailable");
-    return {key:await file.readFile(),version};
-  } catch { throw new NativeApiError(503,"provider_configuration_unavailable"); }
-  finally { await file?.close(); }
-}
+import {providerName,providerSave,providerTest} from "@birbcrew/client/contract";
 
 const publicReceipt = 'operation_id AS "operationId", provider, revision, status';
 async function receipt(db: PoolClient, owner: string, id: string) {
@@ -59,7 +24,7 @@ export async function providerSettings(db: PoolClient, owner: string, request: I
     const {rows: models} = await db.query(`SELECT provider,template_id AS "templateId",
       CASE WHEN status='ready' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) THEN 'unavailable'
       ELSE status END AS status FROM birbcrew_ts.provider_models WHERE owner_id=$1 ORDER BY provider,template_id`, [owner]);
-    return {status:200,body:{templates:await templates(),slots,models}};
+    return {status:200,body:{templates:await providerTemplates(),slots,models}};
   }
   const operation = /^\/v1\/provider-settings\/operations\/([^/]+)$/.exec(path);
   if (request.method === "GET" && operation) {
@@ -86,7 +51,7 @@ export async function providerSettings(db: PoolClient, owner: string, request: I
   let revision = slot?.revision ?? 0;
   let status = "revision_conflict";
   if (probe && revision === expected) {
-    const policy = (await templates()).find(t => t.provider === provider && t.id === probe.templateId);
+    const policy = (await providerTemplates()).find(t => t.provider === provider && t.id === probe.templateId);
     if (policy?.policyDigest !== probe.policyDigest || policy.validation.kind !== "paid_probe") throw new NativeApiError(400,"invalid_input");
     // Multiple explicit actions may acknowledge this one consent, but only one row can be dispatched.
     const {rowCount} = await db.query(`UPDATE birbcrew_ts.provider_models SET
@@ -105,12 +70,12 @@ export async function providerSettings(db: PoolClient, owner: string, request: I
       ON CONFLICT(owner_id,provider) DO UPDATE SET revision=excluded.revision,slot_id=excluded.slot_id`, [owner,provider,revision,slotId]);
     status = "disconnected";
     if (data && slotId) {
-      const allowed = (await templates()).filter(t => t.provider === provider && data.templateIds.includes(t.id));
+      const allowed = (await providerTemplates()).filter(t => t.provider === provider && data.templateIds.includes(t.id));
       const fields = new Set(allowed.flatMap(t => t.secretFields));
       if (allowed.length !== data.templateIds.length || fields.size !== Object.keys(data.secrets).length ||
           !Object.keys(data.secrets).every(field => fields.has(field) && data.secrets[field].trim()))
         throw new NativeApiError(400,"invalid_input");
-      const {key,version} = await installationKey();
+      const {key,version} = await installationKey().catch(() => { throw new NativeApiError(503,"provider_configuration_unavailable"); });
       const plain = Buffer.from(JSON.stringify(data.secrets));
       try {
         const sealed = sealProviderSecret({ownerId:owner,provider,revision,slotId},plain,key,version);

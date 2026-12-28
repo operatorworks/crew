@@ -477,7 +477,9 @@ class Postgres:
         # pg_dump resets statement_timeout internally. Its owned process is also
         # bounded to one hour, in addition to bounded lock acquisition.
         self.run([self.binaries['pg_dump'], '--no-password', '--format=custom',
-                  *(['--exclude-table-data=birbcrew_ts.provider_secrets'] if application else []),
+                  *(['--exclude-table-data=birbcrew_ts.provider_secrets',
+                     '--exclude-table-data=birbcrew_ts.provider_validation_launches',
+                     '--exclude-table-data=birbcrew_ts.provider_turn_launches'] if application else []),
                   '--lock-wait-timeout=10s', '--dbname=' + database], maximum, sink, timeout=3600)
 
 

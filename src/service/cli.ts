@@ -26,7 +26,8 @@ async function main() {
   const pool = new Pool({ connectionString: url });
   const store = new MemberStore(pool);
   try {
-    await store.migrate();
+    if (process.env.CREW_PROVIDER_TURN_SOCKET) await store.requireCurrentSchema();
+    else await store.migrate();
     if (operation === "worker") {
       let stateDir = process.env.BIRBCREW_STATE_DIR;
       const heartbeat = process.env.BIRBCREW_WORKER_HEARTBEAT_FILE;

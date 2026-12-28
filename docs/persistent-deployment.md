@@ -603,3 +603,70 @@ schema 042 or released 043 databases upgrade to erasure migration 044. Migration
 refuses busy primary tables immediately so pending migration 043 cannot hold profile
 readers behind an erasure lock retry; stop the remaining writers/readers and retry
 startup. Secondary DDL retains its bounded lock timeout.
+
+### Isolated provider validation
+
+Use a separate controller with the resolver database login, the installation's
+public template file, and its versioned provider-key credential directory.
+Start `node src/service/provider-controller.ts` and set
+`CREW_PROVIDER_VALIDATION_SOCKET` to the private host launcher socket. The
+controller checks the launcher's root peer identity. Mount only that socket
+into a container controller, and set the controller UID/GID arguments below
+to the controller's mapped host identity.
+
+On the host, run `deploy/provider/validation-launcher.py` under a service
+manager with a private root-owned runtime directory. Supply `--socket`,
+`--installation` (the installation UUID), `--controller-uid`,
+`--controller-gid`, and `--oci-image` (the pinned Crew service image digest).
+Preload the image on that host. A disposable runner uses private stdin, a
+read-only root, bounded tmpfs, dropped capabilities and disabled container
+logging. For a VM, the packaged validation units select a read-only runner
+root image containing the same Node runtime at /usr/local/bin/node and Crew
+application at /app. Set CREW_INSTALLATION_ID and CREW_PROVIDER_RUNNER_ROOT_IMAGE
+in provider-validation.env, and the resolver URL and CREW_PROVIDER_TEMPLATES
+in provider-controller.env. Update the controller's LoadCredential list along
+with the gateway when rotating keys.
+
+The gateway and controller need the same versioned wrapping key and template
+manifest. The supervisor needs the manifest, the worker database role, Temporal
+connection settings, and a private state directory. Start it with
+`node src/service/cli.ts worker`. Set CREW_PROVIDER_TURN_SOCKET to the host
+launcher's turn socket and CREW_PROVIDER_RESOLVER_SOCKET on the controller to
+its private socket path. Configure the launcher with the corresponding
+`--turn-socket`, `--resolver-socket`, `--supervisor-uid`, and `--supervisor-gid`.
+Use distinct host-visible supervisor and controller UIDs, and keep the host
+launcher's root identity visible to the credential check. The resolver socket
+is accessible only to the controller and host launcher.
+
+For OCI, set `--runner-network` to the approved provider egress network.
+For either package, set `--state-dir` to a root-owned mode-0700 directory on
+the host. Include this directory and the supervisor state directory in the
+private native backup inventory. A Codex or Claude launch pins one conversation
+directory and holds its fence through confirmed process death. For OCI, map
+runner UID 31011 to a separate host identity and provide that mapping with
+`--runner-host-uid`. The VM transient unit uses the packaged runner UID 2012.
+Build its root image with `deploy/provider/build-runner-root.sh IMAGE ABSOLUTE_PATH`
+from the locally verified Crew image. Set CREW_PROVIDER_RUNNER_ROOT_IMAGE to
+that path. The read-only image contains the runtime and any approved native
+executables. Keep the source credential directory out of every capture.
+
+OpenAI, Anthropic, Cursor and Go templates each declare the field `apiKey`.
+An ACP template names each required field. Its runner image must supply
+`/etc/crew/provider-acp.json`, an array with an entry for each approved model.
+For example, a qualified OpenAI-backed ACP installation can supply
+
+```json
+[{"model":"openai/gpt-5.5","upstream":"openai","upstreamModel":"gpt-5.5","credentialField":"apiKey","executable":"/usr/local/bin/opencode","environment":{"OPENAI_API_KEY":"apiKey"}}]
+```
+
+The executable must already be configured for the declared upstream and
+model inside that image. Read-only templates authenticate a model lookup.
+Consented paid probes for the OpenAI and Anthropic routes send a single fixed
+prompt with the template's output cap and deadline. Go and Cursor use
+read-only validation. Pollers publish separate, expiring per-model leases.
+
+The offline OCI journey runs with `TEMPORAL_CLI=/path/to/temporal python3
+tests/proof/provider-managed.py`. It creates its own Postgres, Temporal and
+runner fixtures. On a host with KVM and an owned Ubuntu systemd guest image,
+run `node tests/proof/provider-vm.mts ASSETS QEMU` for the transient service
+identity and namespace proof.
