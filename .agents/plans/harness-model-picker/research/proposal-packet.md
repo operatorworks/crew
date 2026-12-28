@@ -1,0 +1,1 @@
+Read research/brief.md in .agents/plans/harness-model-picker and inspect this checkout. Return a concise independent implementation proposal with exact files, boundaries, tradeoffs, ordering and verification. Do not edit anything, access live services, invoke other agents, or read other proposals. Follow all constraints in the brief.

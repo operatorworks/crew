@@ -1,0 +1,17 @@
+The plan covers the right ground and its Switchboard claims hold at pin `55e04a1`, but the worker-binding mechanism needs firmer anchors. Everything below was checked against source at `da87ccc`, and the checkout is unchanged.
+
+**Findings and remedies**
+
+1. **Worker profiles are fixed at startup.** `providers.ts` exports `await loadLiveProfiles(env)`. `supervisor-runner.ts:53-58` re-imports it on every turn, then calls `registerProfiles` and `memberProfiles(...).get(member.profile)`. Step 4's "prepare worker routes before publishing" doesn't say how a SQL binding gets into that map. **Remedy:** name a binding loader that both `cli.ts worker` and the runner call. It should build a `MemberProfile` from the pinned row plus the credentials the worker already holds, without running discovery.
+2. **Profile rows have constraints the plan doesn't mention.** Claude and Codex rows require a `volume` (`011-codex-members.sql:9`). Rows are keyed globally by `(name, engine)` with an `account_digest`, not per owner, and `registerProfiles` refuses any change to an existing row. **Remedy:** reuse the `anthropic-<model>.v1` naming and `codexProfileLabel` (≤90 bytes, hashed fallback), and register without the `next-step`/`approval` variants. Also define "scope" as engine + account digest + route. Nothing in the source supports an owner scope today.
+3. **The Claude filter relies on fields nobody has confirmed.** "Active, executable", lifecycle and family fields haven't been shown to exist in the Models API response. Only `id`, `display_name` and `created_at`, plus newest-first ordering, are reasonably safe. The source also requires model IDs to match `^claude-[a-z0-9-]+$`, at most 90 characters (`accounts.ts`). **Remedy:** get family from the ID pattern, and treat any other metadata as optional.
+4. **Codex "latest" can't go past the pinned native version.** `codex-model-policy.ts` pins the bundled catalog for 0.169.0 by digest. Listing also needs a prepared direct session, so it costs a spawned process. **Remedy:** state this limit in the plan.
+
+**Acceptance gaps**
+
+- **New tests may never run.** `model-catalog.test.ts` only runs through `test:images` (`scripts/test-native-foundations`), which needs Python, and `rootless-runtime.yml`. `npm run check` runs no service tests. Add a `test:catalog` script and include `rootless-runtime.yml` in the workflows to keep aligned.
+- **The Spark isolated stack has no recipe.** No script or command starts it; `spark/README.md` covers the image path only. There's also no restart step, and no check that the Claude CLI and Codex binary are present on the Spark.
+- **Credential handling isn't defined.** "A test credential for each route" sits awkwardly with the brief's "no secrets". Say where credentials come from (on-host files, never printed); if they're absent, the route is marked unverified.
+- **Running the same pinned binding on both paths isn't asserted.** Normal turns go through `activities.ts` and the supervisor runner. Add a check that a restart neither rebinds a member nor re-runs discovery.
+- **The Apple claims are sound but not yet tested.** `CrewWorkspace.refresh` keeps stale `models` when the catalog fetch fails. Picker tags share one namespace (raw image profile, `profileId`, `engine:profile`), so a collision test is needed.
+- **One dependency doesn't exist yet.** `provider-resolver.ts` and `provider-templates.ts` aren't in this checkout, which the plan already treats as future work.

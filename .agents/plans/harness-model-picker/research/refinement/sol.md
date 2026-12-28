@@ -1,0 +1,11 @@
+1. **Configured fallbacks can defeat “latest per family.”** [01:8](.agents/plans/harness-model-picker/01-discover-and-bind.md:8) preserves registered fallbacks; 02 deduplicates only identical bindings. An older configured Sonnet can therefore remain selectable beside its newer discovered winner. Separate historical execution bindings from creation eligibility. Acceptance must seed an older configured release, publish a newer winner, and prove only the winner is selectable while existing members still execute their pinned model.
+
+2. **Launch-mode preservation lacks a durable representation.** 02 requires distinguishing Pi conversation and coding selections, but its proposed wire fields contain no launch mode; members currently store engine/profile, and `CrewRootView` infers hosted routing from current registry membership. Specify distinct profiles or persisted launch-mode metadata and its journal/API representation. Test both modes for the same provider/model through creation, refresh, restart and reopening.
+
+3. **The commands omit the principal new discovery tests.** [03:4–5](.agents/plans/harness-model-picker/03-execution-handoff.md:4) adds cases to `tests/service/model-catalog.test.ts`, but none of the listed commands executes it: `test:images` explicitly selects only member-image tests. Add an explicit catalog-test gate. Also include `test:proxy` and the Codex registration suite when changing shared registration/binding behavior.
+
+4. **The image proof does not verify creation replay.** [spark/live/paired.mjs](spark/live/paired.mjs:30) creates once, then replays an image-generation request. That cannot establish the handoff’s “replay returns the same member” requirement. Require two member-creation submissions with the same request ID and payload, plus conflicting-payload rejection.
+
+5. **Image-source disambiguation needs a contract decision.** `listImageModels` returns profile, model label, state, reason and actions; its source-qualified profile is opaque. Duplicate model labels therefore lack a human-readable source discriminator. Specify a sanitized source display label or explicit stable suffix, then test duplicate names across two sources in the harness/model pickers.
+
+Read-only checkout review; no implementation or verification runs performed.
