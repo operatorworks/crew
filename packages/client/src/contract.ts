@@ -3,6 +3,8 @@ export * from "./images.ts";
 import { z } from "zod";
 import { utf8Text, jobRoutes } from "./jobs.ts";
 import { deviceRoutes } from "./devices.ts";
+import {providerRoutes} from "./providers.ts";
+export * from "./providers.ts";
 import { modelRoutes } from "./models.ts";
 import { notificationRoutes } from "./notifications.ts";
 export * from "./jobs.ts";
@@ -631,7 +633,7 @@ export type Capabilities = z.infer<typeof capabilitiesSchema>;
 export type Health = z.infer<typeof healthSchema>;
 
 export const routes = {
-  ...imageRoutes, ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
+  ...providerRoutes, ...imageRoutes, ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
   capabilities: {
     method: "GET",
     path: "/v1/capabilities",

@@ -451,6 +451,7 @@ private actor StorageGate {
     let http = TestHTTP { call in
         #expect(call.authorization != nil)
         switch call.operation {
+        case "listHostedProfiles": return try json(200, CrewJSON.encoder().encode(Components.Schemas.ListHostedProfilesResponse(registeredProfiles: [])))
         case "listModels": return try json(200, CrewJSON.encoder().encode(Components.Schemas.ListModelsResponse(models: [model])))
         case "listDevices": return json(200, devices)
         case "listMembers": return json(200, members)

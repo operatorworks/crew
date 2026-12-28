@@ -176,8 +176,8 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
     await pool.query(`INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,protected_tool)
       VALUES('approval.v1','pi',decode(repeat('00',32),'hex'),'record_work_item')`);
     assert.equal((await call("members",{engine:"pi",profile:"approval.v1",requestId:randomUUID()})).status,409);
-    const catalog=await (await fetch(new URL("/v1/models",endpoint), {
-      headers:{authorization:owner.header,prefer:"include-registered-profiles"}
+    const catalog=await (await fetch(new URL("/v1/hosted-profiles",endpoint), {
+      headers:{authorization:owner.header}
     })).json();
     assert.deepEqual(catalog.registeredProfiles.map((p:{engine:string})=>p.engine),engines.toSorted());
     for(const engine of engines) {

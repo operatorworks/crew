@@ -473,10 +473,11 @@ class Postgres:
             record['temporalDatabases'].append(temporal)
         return record
 
-    def dump(self, database, sink, maximum):
+    def dump(self, database, sink, maximum, application=False):
         # pg_dump resets statement_timeout internally. Its owned process is also
         # bounded to one hour, in addition to bounded lock acquisition.
         self.run([self.binaries['pg_dump'], '--no-password', '--format=custom',
+                  *(['--exclude-table-data=birbcrew_ts.provider_secrets'] if application else []),
                   '--lock-wait-timeout=10s', '--dbname=' + database], maximum, sink, timeout=3600)
 
 
@@ -554,7 +555,7 @@ def capture(request_path, destination):
                 require(os.fstat(stream.fileno()).st_size <= limits[limit])
 
         with output(0) as (stream, cap):
-            pg.dump(request['postgres']['application'], stream, cap)
+            pg.dump(request['postgres']['application'], stream, cap, application=True)
         with tempfile.TemporaryDirectory(dir=diagnostic, prefix='temporal-') as temporary:
             dumps = []
             spool_bytes = 0

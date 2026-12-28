@@ -63,6 +63,10 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
  if(!await activate()) return;
+ await db.query("DELETE FROM birbcrew_ts.provider_models");
+ await db.query("DELETE FROM birbcrew_ts.provider_secrets");
+ await db.query("DELETE FROM birbcrew_ts.provider_operations");
+ await db.query("UPDATE birbcrew_ts.provider_settings SET slot_id=NULL,revision=revision+1 WHERE slot_id IS NOT NULL");
  // The restored snapshot cannot establish the fate of a remote execution.
  // Preserve completed results and let the new dispatcher qualify its own profiles.
  await db.query(`UPDATE birbcrew_ts.image_operations SET state='indeterminate',evidence='restored_after_send',

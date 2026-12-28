@@ -11,6 +11,21 @@ public import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
+    /// - Remark: HTTP `GET /v1/provider-settings`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/get(providerSettings)`.
+    func providerSettings(_ input: Operations.ProviderSettings.Input) async throws -> Operations.ProviderSettings.Output
+    /// - Remark: HTTP `GET /v1/provider-settings/operations/{operationId}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/operations/{operationId}/get(providerOperation)`.
+    func providerOperation(_ input: Operations.ProviderOperation.Input) async throws -> Operations.ProviderOperation.Output
+    /// - Remark: HTTP `PUT /v1/provider-settings/{provider}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/put(saveProvider)`.
+    func saveProvider(_ input: Operations.SaveProvider.Input) async throws -> Operations.SaveProvider.Output
+    /// - Remark: HTTP `DELETE /v1/provider-settings/{provider}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/delete(removeProvider)`.
+    func removeProvider(_ input: Operations.RemoveProvider.Input) async throws -> Operations.RemoveProvider.Output
+    /// - Remark: HTTP `POST /v1/provider-settings/{provider}/test`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/test/post(testProvider)`.
+    func testProvider(_ input: Operations.TestProvider.Input) async throws -> Operations.TestProvider.Output
     /// - Remark: HTTP `GET /v1/image-models`.
     /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
     func listImageModels(_ input: Operations.ListImageModels.Input) async throws -> Operations.ListImageModels.Output
@@ -82,6 +97,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/conversations/{conversationId}/requests/{requestId}/put(sendHostedTurn)`.
     func sendHostedTurn(_ input: Operations.SendHostedTurn.Input) async throws -> Operations.SendHostedTurn.Output
+    /// - Remark: HTTP `GET /v1/hosted-profiles`.
+    /// - Remark: Generated from `#/paths//v1/hosted-profiles/get(listHostedProfiles)`.
+    func listHostedProfiles(_ input: Operations.ListHostedProfiles.Input) async throws -> Operations.ListHostedProfiles.Output
     /// - Remark: HTTP `GET /v1/models`.
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.
     func listModels(_ input: Operations.ListModels.Input) async throws -> Operations.ListModels.Output
@@ -106,6 +124,59 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
+    /// - Remark: HTTP `GET /v1/provider-settings`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/get(providerSettings)`.
+    public func providerSettings(headers: Operations.ProviderSettings.Input.Headers = .init()) async throws -> Operations.ProviderSettings.Output {
+        try await providerSettings(Operations.ProviderSettings.Input(headers: headers))
+    }
+    /// - Remark: HTTP `GET /v1/provider-settings/operations/{operationId}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/operations/{operationId}/get(providerOperation)`.
+    public func providerOperation(
+        path: Operations.ProviderOperation.Input.Path,
+        headers: Operations.ProviderOperation.Input.Headers = .init()
+    ) async throws -> Operations.ProviderOperation.Output {
+        try await providerOperation(Operations.ProviderOperation.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `PUT /v1/provider-settings/{provider}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/put(saveProvider)`.
+    public func saveProvider(
+        path: Operations.SaveProvider.Input.Path,
+        headers: Operations.SaveProvider.Input.Headers = .init(),
+        body: Operations.SaveProvider.Input.Body
+    ) async throws -> Operations.SaveProvider.Output {
+        try await saveProvider(Operations.SaveProvider.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `DELETE /v1/provider-settings/{provider}`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/delete(removeProvider)`.
+    public func removeProvider(
+        path: Operations.RemoveProvider.Input.Path,
+        headers: Operations.RemoveProvider.Input.Headers
+    ) async throws -> Operations.RemoveProvider.Output {
+        try await removeProvider(Operations.RemoveProvider.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `POST /v1/provider-settings/{provider}/test`.
+    /// - Remark: Generated from `#/paths//v1/provider-settings/{provider}/test/post(testProvider)`.
+    public func testProvider(
+        path: Operations.TestProvider.Input.Path,
+        headers: Operations.TestProvider.Input.Headers = .init(),
+        body: Operations.TestProvider.Input.Body
+    ) async throws -> Operations.TestProvider.Output {
+        try await testProvider(Operations.TestProvider.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// - Remark: HTTP `GET /v1/image-models`.
     /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
     public func listImageModels(headers: Operations.ListImageModels.Input.Headers = .init()) async throws -> Operations.ListImageModels.Output {
@@ -356,6 +427,11 @@ extension APIProtocol {
             headers: headers,
             body: body
         ))
+    }
+    /// - Remark: HTTP `GET /v1/hosted-profiles`.
+    /// - Remark: Generated from `#/paths//v1/hosted-profiles/get(listHostedProfiles)`.
+    public func listHostedProfiles(headers: Operations.ListHostedProfiles.Input.Headers = .init()) async throws -> Operations.ListHostedProfiles.Output {
+        try await listHostedProfiles(Operations.ListHostedProfiles.Input(headers: headers))
     }
     /// - Remark: HTTP `GET /v1/models`.
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.

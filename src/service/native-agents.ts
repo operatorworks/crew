@@ -11,11 +11,14 @@ import { readModelCatalog } from "./model-catalog.ts";
 import { instructionsSummarySql } from "./instructions.ts";
 import { memberSubagents } from "./child-target.ts";
 
+import {readyBindingsSql} from "./provider-bindings.ts";
 import { availableImageModel } from "./member-images.ts";
 
 // The phone can complete conversation turns without operator tool decisions.
 export const phoneProfilesSql = `SELECT engine,name,request_text_bytes FROM birbcrew_ts.profiles
-  WHERE protected_tool IS NULL AND human_tool IS NULL AND NOT delegate_task`;
+  WHERE protected_tool IS NULL AND human_tool IS NULL AND NOT delegate_task
+    AND (name NOT LIKE 'managed-%' OR EXISTS (SELECT FROM (${readyBindingsSql}) b
+      WHERE b.profile=profiles.name AND b.engine=profiles.engine AND b.owner_id=$1))`;
 
 export class NativeAgents {
   private readonly store:MemberStore;
@@ -47,10 +50,11 @@ export class NativeAgents {
     // Lost acknowledgments remain recoverable if the chosen model later becomes
     // unavailable. The store verifies the entire original creation payload.
     if(!replay.rowCount) {
-      const selected=(await readModelCatalog(db)).models.find(model=>model.profileId===value.profile);
+      const selected=value.engine==="pi" && /^go-[a-f0-9]{64}$/.test(value.profile)
+        ? (await readModelCatalog(db)).models.find(model=>model.profileId===value.profile) : undefined;
       const available = selected?.engine === value.engine
         ? selected.readiness === "ready"
-        : (await db.query(`SELECT 1 FROM (${phoneProfilesSql}) p WHERE engine=$1 AND name=$2`, [value.engine,value.profile])).rowCount;
+        : (await db.query(`SELECT 1 FROM (${phoneProfilesSql}) p WHERE engine=$2 AND name=$3`, [actor.ownerId,value.engine,value.profile])).rowCount;
       if(!available)throw new NativeApiError(409,"selected_model_unavailable");
     }
     return memberSchema.parse(await this.store.spawnWithin(db,{...value,engine:value.engine,ownerId:actor.ownerId}));

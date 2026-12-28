@@ -22,7 +22,13 @@ filter:
     - markNotificationsRead
     - hostedTurn
     - sendHostedTurn
+    - listHostedProfiles
     - listModels
+    - providerSettings
+    - providerOperation
+    - testProvider
+    - saveProvider
+    - removeProvider
     - createMember
     - listMembers
     - observeJob

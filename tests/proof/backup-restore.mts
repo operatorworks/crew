@@ -53,6 +53,14 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   // 2. Create a pending device invitation before restore.
   const unusedInvite = await f.store.transaction(db => f.auth.invitation(db, f.key.ownerId));
 
+  // A private archive can restore an encrypted credential and an apparently ready model.
+  const slotId = randomUUID();
+  await f.pool.query("INSERT INTO birbcrew_ts.provider_settings VALUES($1,'openai',1,$2)", [f.key.ownerId,slotId]);
+  await f.pool.query("INSERT INTO birbcrew_ts.provider_secrets VALUES($1,'openai',1,$2,1,$3,$4,$5)",
+    [f.key.ownerId,slotId,randomBytes(12),randomBytes(48),randomBytes(16)]);
+  await f.pool.query(`INSERT INTO birbcrew_ts.provider_models(owner_id,provider,revision,slot_id,template_id,engine,model,profile,status,lease_until)
+    VALUES($1,'openai',1,$2,'fixture','codex','fixture','managed-'||repeat('0',64),'ready',clock_timestamp()+interval '1 hour')`,[f.key.ownerId,slotId]);
+
   // 3. Perform controlled restore (accept -> bind history).
   const restore = await controlledRestore(t, f.pool);
   await restore.accept();
@@ -122,6 +130,10 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const { rows: [acceptedCtrl] } = await f.pool.query<{ accepted_restore_key: string }>(
     "SELECT accepted_restore_key FROM birbcrew_ts.recovery_control WHERE singleton");
   await restore.recovery.resume(restore.hooks, restore.manifest);
+  assert.equal((await f.pool.query("SELECT FROM birbcrew_ts.provider_secrets")).rowCount,0);
+  assert.equal((await f.pool.query("SELECT FROM birbcrew_ts.provider_models")).rowCount,0);
+  assert.deepEqual((await f.pool.query("SELECT revision,slot_id FROM birbcrew_ts.provider_settings WHERE owner_id=$1",[f.key.ownerId])).rows,
+    [{revision:2,slot_id:null}]);
 
   // 6. Verify all captured devices/invitations invalidated; re-pair fresh owner device.
   assert.equal(await f.auth.validForStream(f.actor.header), false);

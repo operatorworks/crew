@@ -89,7 +89,7 @@ export function memberQueueActivities(store: MemberStore, erasureStore: MemberSt
 
 export async function runMemberWorker({ store, temporal, profiles, configPath, stateDir, heartbeat, controlPool }: {
   store: MemberStore; temporal: TemporalSettings; profiles: ReadonlyMap<string, MemberProfile>;
-  configPath: string; stateDir: string; heartbeat?: string; controlPool: Pool;
+  configPath?: string; stateDir: string; heartbeat?: string; controlPool: Pool;
 }) {
   await mkdir(stateDir,{recursive:true,mode:0o700});
   stateDir=await realpath(stateDir);
@@ -122,15 +122,17 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
       workflowsPath: fileURLToPath(new URL("./workflow.ts", import.meta.url)),
     }));
     for (const engine of textEngines) {
-      if (![...profiles.values()].some(entry=>entry[engine])) continue;
+      // Cleanup queues outlive the last profile using a text volume.
+
       const { locationId } = await textStateLocation(stateDir,engine);
       serve(await Worker.create({ connection, namespace, taskQueue:textCleanupQueue(locationId),
         activities:{cleanTextLocation:textLocationCleanupActivity(erasureStore,stateDir,locationId,engine)} }));
     }
-    supervisor = await startSupervisor(configPath, stateDir);
+    if (profiles.size && configPath) supervisor = await startSupervisor(configPath, stateDir);
     for (const [profile, engines] of profiles) {
       for (const engine of engineSchema.options) {
         if (!engines[engine]) continue;
+        if (!supervisor) throw new Error("Missing member supervisor");
         const activities = memberActivities(store, supervisor, profiles, stateDir, engine);
         serve(await Worker.create({
           connection, namespace, activities, taskQueue: activityQueue(engine, profile),
@@ -138,7 +140,6 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
         }));
       }
     }
-    if (workers.length === 1) throw new Error("No member engines configured");
     reconciler = startDelegationReconciliation(control, controlPool);
     erasureReconciler = startContentErasureReconciliation(erasurePool,new Client({connection:clientConnection,namespace}));
     let reported = false;
@@ -150,7 +151,8 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
       });
     };
     beats = heartbeat === undefined ? undefined : setInterval(beat, 5000);
-    await Promise.race([Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
+    if (supervisor) await Promise.race([Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
+    else await Promise.all(running);
   } finally {
     clearInterval(beats);
     const settled = Promise.all([reconciler?.stop(),erasureReconciler?.stop()]);

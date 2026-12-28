@@ -84,6 +84,18 @@ struct CrewSettingsView: View {
                     Text(verbatim: workspace.server).textSelection(.enabled)
                     Button("Refresh") { Task { await workspace.refresh() } }
                 }
+                Section("Provider accounts") {
+                    if let accounts = workspace.providerAccounts {
+                        ForEach(Array(Set(accounts.templates.map { $0.provider.rawValue })).sorted(), id: \.self) { provider in
+                            NavigationLink(provider) {
+                                ProviderAccountForm(workspace: workspace, provider: provider, accounts: accounts)
+                            }
+                        }
+                        if accounts.templates.isEmpty { Text("This server offers no provider models.") }
+                    }
+                    Button("Refresh provider accounts") { Task { await workspace.refreshProviderAccounts() } }
+                }
+                .task { await workspace.refreshProviderAccounts() }
                 Section("Devices") {
                     ForEach(workspace.devices, id: \.deviceId) { device in
                         HStack {
@@ -125,6 +137,62 @@ struct CrewSettingsView: View {
                 Button("Revoke access", role: .destructive) { if let revoke { Task { await workspace.revoke(revoke) } }; revoke = nil }
             }
         }.frame(idealWidth: 520, idealHeight: 620).onDisappear { workspace.hideInvitation() }
+    }
+}
+private struct ProviderAccountForm: View {
+    @Bindable var workspace: CrewWorkspace
+    let provider: String
+    let accounts: Components.Schemas.ProviderSettingsResponse
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selected = Set<String>()
+    @State private var fields: [String: String] = [:]
+
+    var body: some View {
+        let current = workspace.providerAccounts ?? accounts
+        let templates = current.templates.filter { $0.provider.rawValue == provider }
+        let names = Set(templates.filter { selected.contains($0.id) }.flatMap(\.secretFields)).sorted()
+        let slot = current.slots.first { $0.provider.rawValue == provider }
+        Form {
+            Section("Models") {
+                ForEach(templates, id: \.id) { template in
+                    Toggle(template.model, isOn: Binding(get: { selected.contains(template.id) }, set: { enabled in
+                        if enabled { selected.insert(template.id) } else { selected.remove(template.id) }
+                    }))
+                    if let model = current.models.first(where: { $0.templateId == template.id }) {
+                        Text(verbatim: model.status.rawValue).font(.caption)
+                        if let slot, case .case2(let budget) = template.validation, model.status == .stored {
+                            Text("One paid request, up to \(budget.maxInputTokens) input and \(budget.maxOutputTokens) output tokens.")
+                            Button("Test connection") {
+                                Task { await workspace.changeProvider(provider, revision: slot.revision, action: .test(template: template.id)) }
+                            }.disabled(workspace.busy)
+                        }
+                    }
+                }
+            }
+            if scenePhase == .active {
+                ForEach(names, id: \.self) { name in
+                    SecureField(name, text: Binding(get: { fields[name] ?? "" }, set: { fields[name] = $0 }))
+                        .privacySensitive().autocorrectionDisabled()
+                }
+            }
+            Button(slot?.disconnected == false ? "Replace key" : "Save key") {
+                let input = fields.filter { names.contains($0.key) }, choices = selected.sorted()
+                fields.removeAll()
+                Task { await workspace.changeProvider(provider, revision: slot?.revision ?? 0, action: .save(templates: choices, secrets: input)) }
+            }.disabled(workspace.busy || names.isEmpty || names.contains { fields[$0, default: ""].isEmpty })
+            if let slot, !slot.disconnected {
+                Button("Disconnect", role: .destructive) {
+                    fields.removeAll()
+                    Task { await workspace.changeProvider(provider, revision: slot.revision, action: .disconnect) }
+                }.disabled(workspace.busy)
+            }
+            if let error = workspace.error { Text(verbatim: error) }
+        }
+        .navigationTitle(provider)
+        .onDisappear { fields.removeAll() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { fields.removeAll() } }
+        .onChange(of: workspace.server) { fields.removeAll(); selected.removeAll() }
+        .onChange(of: workspace.phase) { fields.removeAll(); selected.removeAll() }
     }
 }
 #endif

@@ -11,7 +11,7 @@ import OpenAPIRuntime
     public private(set) var pendingDeviceName: String?
     public private(set) var devices: [Components.Schemas.Device] = []
     public private(set) var imageModels: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
-    public private(set) var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload = []
+    public private(set) var registeredProfiles: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayload = []
     public private(set) var models: [Components.Schemas.QualifiedModel] = []
     public private(set) var members: [Components.Schemas.Member] = []
     public private(set) var jobs: [Components.Schemas.Job] = []
@@ -54,6 +54,8 @@ import OpenAPIRuntime
     private var journal: CommandJournal?
     private var commands: NativeCommands?
     private var screens: [String: JobScreenModel] = [:]
+    public private(set) var providerAccounts: Components.Schemas.ProviderSettingsResponse?
+    private var providerOperationKey: String?
     private var generation = 0
     private var notificationReadRequest = 0
     private var notificationOpenRequest = 0
@@ -250,22 +252,74 @@ import OpenAPIRuntime
         let folder = directory.appending(path: try hash(Data(credentials.endpoint.identity.utf8)) + "-" + deviceID)
         let journal = try CommandJournal(directory: folder, endpoint: credentials.endpoint, deviceID: deviceID, digest: hash)
         let client = NativeREST(session: credentials, transport: transport, deviceID: deviceID)
+        providerOperationKey = "crew.provider.operation." + folder.lastPathComponent
         self.rest = client; self.journal = journal; self.commands = NativeCommands(journal: journal, rest: client)
         phase = .connected; pendingDeviceName = nil
         await refresh()
+    }
+    public func refreshProviderAccounts() async {
+        guard let rest, let key = providerOperationKey else { return }
+        let expected = generation
+        do {
+            if let pending = UserDefaults.standard.string(forKey: key) {
+                do { _ = try await rest.providerOperation(pending) }
+                catch CrewFailure.notFound { /* Refresh the current revision after a lost or expired receipt. */ }
+                if UserDefaults.standard.string(forKey: key) == pending { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            let settings = try await rest.providerSettings()
+            guard expected == generation else { return }
+            providerAccounts = settings
+        } catch { report(error, expected: expected) }
+    }
+    public enum ProviderAction {
+        case save(templates: [String], secrets: [String: String])
+        case test(template: String)
+        case disconnect
+    }
+
+    public func changeProvider(_ name: String, revision: Int, action: ProviderAction) async {
+        guard !busy, let rest, let key = providerOperationKey else { return }
+        let expected = generation, id = UUID().uuidString.lowercased()
+        busy = true
+        defer { if generation == expected { busy = false } }
+        UserDefaults.standard.set(id, forKey: key)
+        do {
+            switch action {
+            case .save(let templates, let secrets):
+                _ = try await rest.saveProvider(name, body: .init(expectedRevision: revision, operationId: id,
+                    templateIds: templates, secrets: .init(additionalProperties: secrets)))
+            case .test(let template):
+                _ = try await rest.testProvider(name, template: template, revision: revision, operation: id)
+            case .disconnect:
+                _ = try await rest.removeProvider(name, revision: revision, operation: id)
+            }
+            if UserDefaults.standard.string(forKey: key) == id { UserDefaults.standard.removeObject(forKey: key) }
+        } catch { report(error, expected: expected) }
+        guard generation == expected else { return }
+        await refreshProviderAccounts()
+        if generation == expected { await refresh() }
     }
     public func refresh() async {
         guard let rest else { return }
         let expected = generation
         error = nil; featureNotice = nil
         do {
-            let fetchedDevices = try await rest.devices(), fetchedModels = try await rest.modelCatalog()
+            let fetched = try await rest.devices()
             guard generation == expected else { return }
-            devices = fetchedDevices; models = fetchedModels.models
-            registeredProfiles = (fetchedModels.registeredProfiles ?? []).filter { entry in
-                !fetchedModels.models.contains { $0.engine.rawValue == entry.engine.rawValue && $0.profileId == entry.profile }
+            devices = fetched
+        } catch { guard generation == expected else { return }; devices = []; report(error, expected: expected) }
+        do {
+            let fetched = try await rest.models()
+            guard generation == expected else { return }
+            models = fetched
+        } catch { guard generation == expected else { return }; models = []; report(error, expected: expected) }
+        do {
+            let fetched = try await rest.hostedProfiles()
+            guard generation == expected else { return }
+            registeredProfiles = fetched.filter { entry in
+                !models.contains { $0.engine.rawValue == entry.engine.rawValue && $0.profileId == entry.profile }
             }
-        } catch { guard generation == expected else { return }; report(error, expected: expected) }
+        } catch { guard generation == expected else { return }; registeredProfiles = []; report(error, expected: expected) }
         do {
             let choices = try await rest.imageModels()
             guard generation == expected else { return }
@@ -507,6 +561,7 @@ import OpenAPIRuntime
         }
     }
     private func clearConnection() {
+        providerAccounts = nil; providerOperationKey = nil
         notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
         suspend(); screens = [:]; commands = nil; journal = nil; devices = []; imageModels = []; models = []; registeredProfiles = []; members = []; jobs = []; requests = []; invitation = nil
     }

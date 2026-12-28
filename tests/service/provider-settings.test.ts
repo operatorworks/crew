@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import {randomBytes,randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+import {createDeviceGateway} from "../../src/service/device-api.ts";
+import {enrolled,nativeDatabase} from "./native-fixtures.ts";
+
+test("paired settings serialize initial saves, redact receipts and revoke ciphertext", async t => {
+  const {auth,store,pool} = await nativeDatabase(t);
+  const a = await enrolled(auth), b = await enrolled(auth,a.ownerId), other = await enrolled(auth);
+  const dir = await mkdtemp(join(tmpdir(),"crew-provider-test-"));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const file = join(dir,"templates.json");
+  await writeFile(file,JSON.stringify([{provider:"openai",id:"fixture",model:"fixture",validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:8,deadlineMs:5000},secretFields:["apiKey"]}]));
+  await writeFile(join(dir,"crew-provider-key-v1"),randomBytes(32),{mode:0o600});
+  process.env.CREW_PROVIDER_TEMPLATES = file;
+  process.env.CREDENTIALS_DIRECTORY = dir;
+  const server = createDeviceGateway(store);
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => new Promise<void>(resolve => {server.closeAllConnections();server.close(() => resolve());}));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = "http://127.0.0.1:" + address.port + "/v1/provider-settings";
+  const sentinel = randomBytes(30).toString("hex");
+  const payload = (operationId:string) => JSON.stringify({operationId,expectedRevision:0,templateIds:["fixture"],secrets:{apiKey:sentinel}});
+  const ids = [randomUUID(),randomUUID()];
+  const put = (authorization:string,body:string) => fetch(url+"/openai",{method:"PUT",headers:{authorization},body});
+  const results = await Promise.all([put(a.header,payload(ids[0])),put(b.header,payload(ids[1]))]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[202,409]);
+  const winner = ids[results.findIndex(r=>r.status===202)];
+  assert.equal((await put(a.header,payload(winner))).status,202);
+  for (const path of ["", "/operations/"+winner]) {
+    const r = await fetch(url+path,{headers:{authorization:a.header}});
+    assert.equal(r.status,200);
+    assert.equal(r.headers.get("cache-control"),"no-store");
+    assert.ok(!(await r.text()).includes(sentinel));
+  }
+  assert.equal((await fetch(url+"/operations/"+winner,{headers:{authorization:other.header}})).status,404);
+  assert.equal((await put(a.header,"x".repeat(16385))).status,413);
+  const consent = await fetch(url+"/openai/test",{method:"POST",headers:{authorization:a.header},body:JSON.stringify({
+    expectedRevision:1,operationId:randomUUID(),templateId:"fixture"})});
+  assert.equal(consent.status,202);
+  assert.equal((await pool.query("SELECT probe_consented_at IS NOT NULL AND probe_consumed_at IS NULL AS waiting FROM birbcrew_ts.provider_models")).rows[0].waiting,true);
+  const {rows:[model]} = await pool.query("SELECT profile FROM birbcrew_ts.provider_models WHERE owner_id=$1",[a.ownerId]);
+  await pool.query("INSERT INTO birbcrew_ts.profiles(name,engine,account_digest,volume) VALUES($1,'codex',$2,$3)",
+    [model.profile,randomBytes(32),randomUUID()]);
+  const listed = async (authorization:string) => {
+    const response = await fetch(new URL("/v1/hosted-profiles",url),{headers:{authorization}});
+    assert.equal(response.status,200);
+    return (await response.json()).registeredProfiles.length;
+  };
+  assert.equal(await listed(a.header),0);
+  // Model the poller's public readiness lease. No adapter or paid request runs in this fixture.
+  await pool.query("UPDATE birbcrew_ts.provider_models SET status='ready',lease_until=clock_timestamp()+interval '10 seconds'");
+  assert.equal(await listed(a.header),1);
+  assert.equal(await listed(other.header),0);
+  const spawn = {ownerId:a.ownerId,engine:"codex" as const,profile:model.profile,requestId:randomUUID()};
+  await assert.rejects(store.spawn({...spawn,ownerId:other.ownerId}));
+  const member = await store.spawn(spawn);
+  const removed = await fetch(url+"/openai",{method:"DELETE",headers:{authorization:a.header,"if-match":"1","idempotency-key":randomUUID()}});
+  assert.equal(removed.status,202);
+  assert.equal(await listed(a.header),0);
+  assert.equal((await store.spawn(spawn)).memberId,member.memberId);
+  await assert.rejects(store.spawn({...spawn,requestId:randomUUID()}));
+  assert.equal((await pool.query("SELECT * FROM birbcrew_ts.provider_secrets")).rowCount,0);
+  assert.equal((await pool.query("SELECT revision FROM birbcrew_ts.provider_settings")).rows[0].revision,2);
+});

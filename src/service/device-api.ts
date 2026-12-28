@@ -18,15 +18,17 @@ import { MemberStore } from "./store.ts";
 
 import {uploadImage,imageRoute,content} from "./member-images.ts";
 
+import {providerSettings} from "./provider-settings.ts";
+
 const empty = z.strictObject({});
-async function readBody(request: IncomingMessage): Promise<unknown> {
+async function readBody(request: IncomingMessage, maxBytes = 1_048_576): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size=0;
   const deadline = setTimeout(() => request.destroy(),5000);
   try {
     for await (const chunk of request.iterator({destroyOnReturn:false})) {
       size+=chunk.length;
-      if (size>1_048_576) { request.resume(); throw new NativeApiError(413,"request_too_large"); }
+      if (size>maxBytes) { request.resume(); throw new NativeApiError(413,"request_too_large"); }
       chunks.push(chunk);
     }
     try {
@@ -62,6 +64,15 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
     const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
+    if (path === "/v1/provider-settings" || path.startsWith("/v1/provider-settings/")) {
+      if (raw !== path) throw new NativeApiError(404,"not_found");
+      if (!(request.method === "PUT" || request.method === "POST") && (request.headers["transfer-encoding"] || Number(request.headers["content-length"] ?? 0) !== 0))
+        throw new NativeApiError(400,"invalid_input");
+      const input = request.method === "PUT" || request.method === "POST" ? await readBody(request,16384) : undefined;
+      const result = await auth.within(request.headers.authorization,(db,actor) =>
+        providerSettings(db,actor.ownerId,request,path,input));
+      return json(response,result.status,result.body);
+    }
     if((path.startsWith("/v1/image-") || path.includes("/images")) && raw!==path)throw new NativeApiError(404,"not_found");
     if(path==="/v1/image-inputs" && request.method==="POST")return json(response,201,await uploadImage(request,auth));
     const imageContent=/^\/v1\/members\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})\/content$/.exec(path);
@@ -81,7 +92,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       const text = sending ? modelRoutes.sendHostedTurn.body.parse(input).text : undefined;
       return hostedAuth.within(request.headers.authorization, async (db,actor) => {
         const {rows:[member]} = await db.query(`SELECT m.engine,p.request_text_bytes FROM birbcrew_ts.members m
-          JOIN (${phoneProfilesSql}) p ON p.engine=m.engine AND p.name=m.profile
+          ${sending ? "JOIN" : "LEFT JOIN"} (${phoneProfilesSql}) p ON p.engine=m.engine AND p.name=m.profile
           WHERE m.owner_id=$1 AND m.member_id=$2`,[actor.ownerId,memberId]);
         if (!member) throw new NativeApiError(404,"not_found");
         if (text !== undefined && Buffer.byteLength(text) > effectiveRequestTextBytes(member)) throw new NativeApiError(400,"invalid_input");
@@ -128,10 +139,11 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       if(path==="/v1/devices/current/push" && request.method==="PUT")return {status:200,body:await auth.registerPush(db,actor,input)};
       if(path==="/v1/devices/current/push" && request.method==="DELETE")return {status:200,body:await auth.unregisterPush(db,actor)};
       if (path === "/v1/models" && request.method === "GET") {
-        const catalog = await readModelCatalog(db);
-        if (request.headers.prefer !== "include-registered-profiles") return {status:200,body:catalog};
-        const { rows: registeredProfiles } = await db.query(`SELECT engine,name AS profile FROM (${phoneProfilesSql}) p ORDER BY engine,name`);
-        return {status:200,body:{...catalog,registeredProfiles}};
+        return {status:200,body:await readModelCatalog(db)};
+      }
+      if (path === "/v1/hosted-profiles" && request.method === "GET") {
+        const { rows: registeredProfiles } = await db.query(`SELECT engine,name AS profile FROM (${phoneProfilesSql}) p ORDER BY engine,name`,[actor.ownerId]);
+        return {status:200,body:{registeredProfiles}};
       }
       const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
       if (revoke && request.method === "POST") {

@@ -7725,6 +7725,593 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/providerSettings_response`.
+        public struct ProviderSettingsResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload`.
+            public struct TemplatesPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/provider`.
+                @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case openai = "openai"
+                    case anthropic = "anthropic"
+                    case opencodeGo = "opencode-go"
+                    case cursor = "cursor"
+                    case opencode = "opencode"
+                }
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/provider`.
+                public var provider: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ProviderPayload
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/model`.
+                public var model: Swift.String
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation`.
+                @frozen public enum ValidationPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case1`.
+                    public struct Case1Payload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case1/kind`.
+                        @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case readOnly = "read_only"
+                        }
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case1/kind`.
+                        public var kind: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case1Payload.KindPayload
+                        /// Creates a new `Case1Payload`.
+                        ///
+                        /// - Parameters:
+                        ///   - kind:
+                        public init(kind: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case1Payload.KindPayload) {
+                            self.kind = kind
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case kind
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.kind = try container.decode(
+                                Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case1Payload.KindPayload.self,
+                                forKey: .kind
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "kind"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case1`.
+                    case case1(Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case1Payload)
+                    /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2`.
+                    public struct Case2Payload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2/kind`.
+                        @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case paidProbe = "paid_probe"
+                        }
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2/kind`.
+                        public var kind: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case2Payload.KindPayload
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2/maxInputTokens`.
+                        public var maxInputTokens: Swift.Int
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2/maxOutputTokens`.
+                        public var maxOutputTokens: Swift.Int
+                        /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2/deadlineMs`.
+                        public var deadlineMs: Swift.Int
+                        /// Creates a new `Case2Payload`.
+                        ///
+                        /// - Parameters:
+                        ///   - kind:
+                        ///   - maxInputTokens:
+                        ///   - maxOutputTokens:
+                        ///   - deadlineMs:
+                        public init(
+                            kind: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case2Payload.KindPayload,
+                            maxInputTokens: Swift.Int,
+                            maxOutputTokens: Swift.Int,
+                            deadlineMs: Swift.Int
+                        ) {
+                            self.kind = kind
+                            self.maxInputTokens = maxInputTokens
+                            self.maxOutputTokens = maxOutputTokens
+                            self.deadlineMs = deadlineMs
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case kind
+                            case maxInputTokens
+                            case maxOutputTokens
+                            case deadlineMs
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.kind = try container.decode(
+                                Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case2Payload.KindPayload.self,
+                                forKey: .kind
+                            )
+                            self.maxInputTokens = try container.decode(
+                                Swift.Int.self,
+                                forKey: .maxInputTokens
+                            )
+                            self.maxOutputTokens = try container.decode(
+                                Swift.Int.self,
+                                forKey: .maxOutputTokens
+                            )
+                            self.deadlineMs = try container.decode(
+                                Swift.Int.self,
+                                forKey: .deadlineMs
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "kind",
+                                "maxInputTokens",
+                                "maxOutputTokens",
+                                "deadlineMs"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation/case2`.
+                    case case2(Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.Case2Payload)
+                    public init(from decoder: any Swift.Decoder) throws {
+                        var errors: [any Swift.Error] = []
+                        do {
+                            self = .case1(try .init(from: decoder))
+                            return
+                        } catch {
+                            errors.append(error)
+                        }
+                        do {
+                            self = .case2(try .init(from: decoder))
+                            return
+                        } catch {
+                            errors.append(error)
+                        }
+                        throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                            type: Self.self,
+                            codingPath: decoder.codingPath,
+                            errors: errors
+                        )
+                    }
+                    public func encode(to encoder: any Swift.Encoder) throws {
+                        switch self {
+                        case let .case1(value):
+                            try value.encode(to: encoder)
+                        case let .case2(value):
+                            try value.encode(to: encoder)
+                        }
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/validation`.
+                public var validation: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/TemplatesPayload/secretFields`.
+                public var secretFields: [Swift.String]
+                /// Creates a new `TemplatesPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - provider:
+                ///   - id:
+                ///   - model:
+                ///   - validation:
+                ///   - secretFields:
+                public init(
+                    provider: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ProviderPayload,
+                    id: Swift.String,
+                    model: Swift.String,
+                    validation: Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload,
+                    secretFields: [Swift.String]
+                ) {
+                    self.provider = provider
+                    self.id = id
+                    self.model = model
+                    self.validation = validation
+                    self.secretFields = secretFields
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case provider
+                    case id
+                    case model
+                    case validation
+                    case secretFields
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.provider = try container.decode(
+                        Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ProviderPayload.self,
+                        forKey: .provider
+                    )
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.model = try container.decode(
+                        Swift.String.self,
+                        forKey: .model
+                    )
+                    self.validation = try container.decode(
+                        Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload.ValidationPayload.self,
+                        forKey: .validation
+                    )
+                    self.secretFields = try container.decode(
+                        [Swift.String].self,
+                        forKey: .secretFields
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "provider",
+                        "id",
+                        "model",
+                        "validation",
+                        "secretFields"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/templates`.
+            public typealias TemplatesPayload = [Components.Schemas.ProviderSettingsResponse.TemplatesPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/templates`.
+            public var templates: Components.Schemas.ProviderSettingsResponse.TemplatesPayload
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/SlotsPayload`.
+            public struct SlotsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/SlotsPayload/provider`.
+                @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case openai = "openai"
+                    case anthropic = "anthropic"
+                    case opencodeGo = "opencode-go"
+                    case cursor = "cursor"
+                    case opencode = "opencode"
+                }
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/SlotsPayload/provider`.
+                public var provider: Components.Schemas.ProviderSettingsResponse.SlotsPayloadPayload.ProviderPayload
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/SlotsPayload/revision`.
+                public var revision: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/SlotsPayload/disconnected`.
+                public var disconnected: Swift.Bool
+                /// Creates a new `SlotsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - provider:
+                ///   - revision:
+                ///   - disconnected:
+                public init(
+                    provider: Components.Schemas.ProviderSettingsResponse.SlotsPayloadPayload.ProviderPayload,
+                    revision: Swift.Int,
+                    disconnected: Swift.Bool
+                ) {
+                    self.provider = provider
+                    self.revision = revision
+                    self.disconnected = disconnected
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case provider
+                    case revision
+                    case disconnected
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.provider = try container.decode(
+                        Components.Schemas.ProviderSettingsResponse.SlotsPayloadPayload.ProviderPayload.self,
+                        forKey: .provider
+                    )
+                    self.revision = try container.decode(
+                        Swift.Int.self,
+                        forKey: .revision
+                    )
+                    self.disconnected = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .disconnected
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "provider",
+                        "revision",
+                        "disconnected"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/slots`.
+            public typealias SlotsPayload = [Components.Schemas.ProviderSettingsResponse.SlotsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/slots`.
+            public var slots: Components.Schemas.ProviderSettingsResponse.SlotsPayload
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload`.
+            public struct ModelsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload/provider`.
+                @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case openai = "openai"
+                    case anthropic = "anthropic"
+                    case opencodeGo = "opencode-go"
+                    case cursor = "cursor"
+                    case opencode = "opencode"
+                }
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload/provider`.
+                public var provider: Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.ProviderPayload
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload/templateId`.
+                public var templateId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload/status`.
+                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case stored = "stored"
+                    case checking = "checking"
+                    case ready = "ready"
+                    case invalidCredential = "invalid_credential"
+                    case unsupportedRuntime = "unsupported_runtime"
+                    case unavailable = "unavailable"
+                }
+                /// - Remark: Generated from `#/components/schemas/providerSettings_response/ModelsPayload/status`.
+                public var status: Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.StatusPayload
+                /// Creates a new `ModelsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - provider:
+                ///   - templateId:
+                ///   - status:
+                public init(
+                    provider: Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.ProviderPayload,
+                    templateId: Swift.String,
+                    status: Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.StatusPayload
+                ) {
+                    self.provider = provider
+                    self.templateId = templateId
+                    self.status = status
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case provider
+                    case templateId
+                    case status
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.provider = try container.decode(
+                        Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.ProviderPayload.self,
+                        forKey: .provider
+                    )
+                    self.templateId = try container.decode(
+                        Swift.String.self,
+                        forKey: .templateId
+                    )
+                    self.status = try container.decode(
+                        Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload.StatusPayload.self,
+                        forKey: .status
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "provider",
+                        "templateId",
+                        "status"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/models`.
+            public typealias ModelsPayload = [Components.Schemas.ProviderSettingsResponse.ModelsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/providerSettings_response/models`.
+            public var models: Components.Schemas.ProviderSettingsResponse.ModelsPayload
+            /// Creates a new `ProviderSettingsResponse`.
+            ///
+            /// - Parameters:
+            ///   - templates:
+            ///   - slots:
+            ///   - models:
+            public init(
+                templates: Components.Schemas.ProviderSettingsResponse.TemplatesPayload,
+                slots: Components.Schemas.ProviderSettingsResponse.SlotsPayload,
+                models: Components.Schemas.ProviderSettingsResponse.ModelsPayload
+            ) {
+                self.templates = templates
+                self.slots = slots
+                self.models = models
+            }
+            public enum CodingKeys: String, CodingKey {
+                case templates
+                case slots
+                case models
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.templates = try container.decode(
+                    Components.Schemas.ProviderSettingsResponse.TemplatesPayload.self,
+                    forKey: .templates
+                )
+                self.slots = try container.decode(
+                    Components.Schemas.ProviderSettingsResponse.SlotsPayload.self,
+                    forKey: .slots
+                )
+                self.models = try container.decode(
+                    Components.Schemas.ProviderSettingsResponse.ModelsPayload.self,
+                    forKey: .models
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "templates",
+                    "slots",
+                    "models"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/providerOperation_response`.
+        public struct ProviderOperationResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/operationId`.
+            public var operationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/provider`.
+            @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case openai = "openai"
+                case anthropic = "anthropic"
+                case opencodeGo = "opencode-go"
+                case cursor = "cursor"
+                case opencode = "opencode"
+            }
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/provider`.
+            public var provider: Components.Schemas.ProviderOperationResponse.ProviderPayload
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/revision`.
+            public var revision: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case stored = "stored"
+                case disconnected = "disconnected"
+                case checking = "checking"
+                case revisionConflict = "revision_conflict"
+            }
+            /// - Remark: Generated from `#/components/schemas/providerOperation_response/status`.
+            public var status: Components.Schemas.ProviderOperationResponse.StatusPayload
+            /// Creates a new `ProviderOperationResponse`.
+            ///
+            /// - Parameters:
+            ///   - operationId:
+            ///   - provider:
+            ///   - revision:
+            ///   - status:
+            public init(
+                operationId: Swift.String,
+                provider: Components.Schemas.ProviderOperationResponse.ProviderPayload,
+                revision: Swift.Int,
+                status: Components.Schemas.ProviderOperationResponse.StatusPayload
+            ) {
+                self.operationId = operationId
+                self.provider = provider
+                self.revision = revision
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case operationId
+                case provider
+                case revision
+                case status
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.operationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .operationId
+                )
+                self.provider = try container.decode(
+                    Components.Schemas.ProviderOperationResponse.ProviderPayload.self,
+                    forKey: .provider
+                )
+                self.revision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .revision
+                )
+                self.status = try container.decode(
+                    Components.Schemas.ProviderOperationResponse.StatusPayload.self,
+                    forKey: .status
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "operationId",
+                    "provider",
+                    "revision",
+                    "status"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/saveProvider_body`.
+        public struct SaveProviderBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/saveProvider_body/expectedRevision`.
+            public var expectedRevision: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/saveProvider_body/operationId`.
+            public var operationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/saveProvider_body/templateIds`.
+            public var templateIds: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/saveProvider_body/secrets`.
+            public struct SecretsPayload: Codable, Hashable, Sendable {
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Swift.String]
+                /// Creates a new `SecretsPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Swift.String] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/saveProvider_body/secrets`.
+            public var secrets: Components.Schemas.SaveProviderBody.SecretsPayload
+            /// Creates a new `SaveProviderBody`.
+            ///
+            /// - Parameters:
+            ///   - expectedRevision:
+            ///   - operationId:
+            ///   - templateIds:
+            ///   - secrets:
+            public init(
+                expectedRevision: Swift.Int,
+                operationId: Swift.String,
+                templateIds: [Swift.String],
+                secrets: Components.Schemas.SaveProviderBody.SecretsPayload
+            ) {
+                self.expectedRevision = expectedRevision
+                self.operationId = operationId
+                self.templateIds = templateIds
+                self.secrets = secrets
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expectedRevision
+                case operationId
+                case templateIds
+                case secrets
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expectedRevision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .expectedRevision
+                )
+                self.operationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .operationId
+                )
+                self.templateIds = try container.decode(
+                    [Swift.String].self,
+                    forKey: .templateIds
+                )
+                self.secrets = try container.decode(
+                    Components.Schemas.SaveProviderBody.SecretsPayload.self,
+                    forKey: .secrets
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expectedRevision",
+                    "operationId",
+                    "templateIds",
+                    "secrets"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/testProvider_body`.
+        public struct TestProviderBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/testProvider_body/expectedRevision`.
+            public var expectedRevision: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/testProvider_body/operationId`.
+            public var operationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/testProvider_body/templateId`.
+            public var templateId: Swift.String
+            /// Creates a new `TestProviderBody`.
+            ///
+            /// - Parameters:
+            ///   - expectedRevision:
+            ///   - operationId:
+            ///   - templateId:
+            public init(
+                expectedRevision: Swift.Int,
+                operationId: Swift.String,
+                templateId: Swift.String
+            ) {
+                self.expectedRevision = expectedRevision
+                self.operationId = operationId
+                self.templateId = templateId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expectedRevision
+                case operationId
+                case templateId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expectedRevision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .expectedRevision
+                )
+                self.operationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .operationId
+                )
+                self.templateId = try container.decode(
+                    Swift.String.self,
+                    forKey: .templateId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expectedRevision",
+                    "operationId",
+                    "templateId"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/listImageModels_response`.
         public struct ListImageModelsResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload`.
@@ -9259,13 +9846,11 @@ extension Components {
                 ])
             }
         }
-        /// - Remark: Generated from `#/components/schemas/listModels_response`.
-        public struct ListModelsResponse: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/listModels_response/models`.
-            public var models: [Components.Schemas.QualifiedModel]
-            /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload`.
+        /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response`.
+        public struct ListHostedProfilesResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload`.
             public struct RegisteredProfilesPayloadPayload: Codable, Hashable, Sendable {
-                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/engine`.
+                /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/engine`.
                 @frozen public enum EnginePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case pi = "pi"
                     case claude = "claude"
@@ -9273,9 +9858,9 @@ extension Components {
                     case cursor = "cursor"
                     case opencode = "opencode"
                 }
-                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/engine`.
-                public var engine: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload
-                /// - Remark: Generated from `#/components/schemas/listModels_response/RegisteredProfilesPayload/profile`.
+                /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/engine`.
+                public var engine: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload.EnginePayload
+                /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/RegisteredProfilesPayload/profile`.
                 public var profile: Swift.String
                 /// Creates a new `RegisteredProfilesPayloadPayload`.
                 ///
@@ -9283,7 +9868,7 @@ extension Components {
                 ///   - engine:
                 ///   - profile:
                 public init(
-                    engine: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload,
+                    engine: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload.EnginePayload,
                     profile: Swift.String
                 ) {
                     self.engine = engine
@@ -9296,7 +9881,7 @@ extension Components {
                 public init(from decoder: any Swift.Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
                     self.engine = try container.decode(
-                        Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload.EnginePayload.self,
+                        Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload.EnginePayload.self,
                         forKey: .engine
                     )
                     self.profile = try container.decode(
@@ -9309,25 +9894,44 @@ extension Components {
                     ])
                 }
             }
-            /// - Remark: Generated from `#/components/schemas/listModels_response/registeredProfiles`.
-            public typealias RegisteredProfilesPayload = [Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload]
-            /// - Remark: Generated from `#/components/schemas/listModels_response/registeredProfiles`.
-            public var registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload?
+            /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/registeredProfiles`.
+            public typealias RegisteredProfilesPayload = [Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/listHostedProfiles_response/registeredProfiles`.
+            public var registeredProfiles: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayload
+            /// Creates a new `ListHostedProfilesResponse`.
+            ///
+            /// - Parameters:
+            ///   - registeredProfiles:
+            public init(registeredProfiles: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayload) {
+                self.registeredProfiles = registeredProfiles
+            }
+            public enum CodingKeys: String, CodingKey {
+                case registeredProfiles
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.registeredProfiles = try container.decode(
+                    Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayload.self,
+                    forKey: .registeredProfiles
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "registeredProfiles"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/listModels_response`.
+        public struct ListModelsResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/listModels_response/models`.
+            public var models: [Components.Schemas.QualifiedModel]
             /// Creates a new `ListModelsResponse`.
             ///
             /// - Parameters:
             ///   - models:
-            ///   - registeredProfiles:
-            public init(
-                models: [Components.Schemas.QualifiedModel],
-                registeredProfiles: Components.Schemas.ListModelsResponse.RegisteredProfilesPayload? = nil
-            ) {
+            public init(models: [Components.Schemas.QualifiedModel]) {
                 self.models = models
-                self.registeredProfiles = registeredProfiles
             }
             public enum CodingKeys: String, CodingKey {
                 case models
-                case registeredProfiles
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -9335,13 +9939,8 @@ extension Components {
                     [Components.Schemas.QualifiedModel].self,
                     forKey: .models
                 )
-                self.registeredProfiles = try container.decodeIfPresent(
-                    Components.Schemas.ListModelsResponse.RegisteredProfilesPayload.self,
-                    forKey: .registeredProfiles
-                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "models",
-                    "registeredProfiles"
+                    "models"
                 ])
             }
         }

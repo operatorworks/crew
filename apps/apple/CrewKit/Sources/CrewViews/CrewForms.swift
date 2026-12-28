@@ -9,7 +9,7 @@ struct CrewAgentForm: View {
     @State private var name = ""
     @State private var instructions = ""
     @State private var profile = ""
-    private var registered: Components.Schemas.ListModelsResponse.RegisteredProfilesPayloadPayload? {
+    private var registered: Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayloadPayload? {
         workspace.registeredProfiles.first { $0.engine.rawValue + ":" + $0.profile == profile }
     }
     private var supportsInstructions: Bool {

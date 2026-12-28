@@ -222,7 +222,6 @@ export class CrewClient {
             ...(input.body === undefined
               ? {}
               : { "Content-Type": "application/json" }),
-            ...(route.path === routes.listModels.path ? { Prefer: "include-registered-profiles" } : {}),
             Accept: "application/json",
           },
           ...(input.body === undefined
@@ -288,6 +287,7 @@ export class CrewClient {
       throw error;
     }
   }
+  async listHostedProfiles(options: CallOptions = {}) { return this.#call(routes.listHostedProfiles, options); }
   async listModels(options: CallOptions = {}) { return this.#call(routes.listModels, options); }
   async listDevices(options: CallOptions = {}) { return this.#call(routes.listDevices, options); }
   async createPairing(options: CallOptions = {}) {

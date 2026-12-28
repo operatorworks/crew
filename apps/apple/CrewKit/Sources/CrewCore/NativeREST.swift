@@ -141,6 +141,33 @@ public actor NativeREST {
         if id == ownID { await session.invalidate() }
         return value
     }
+    public func providerSettings() async throws -> Components.Schemas.ProviderSettingsResponse {
+        try await perform { try await $0.providerSettings(.init()).ok.body.json }
+    }
+    public func providerOperation(_ id: String) async throws -> Components.Schemas.ProviderOperationResponse {
+        try await perform { try await $0.providerOperation(.init(path: .init(operationId: id))).ok.body.json }
+    }
+    public func saveProvider(_ name: String, body: Components.Schemas.SaveProviderBody) async throws -> Components.Schemas.ProviderOperationResponse {
+        guard let provider = Operations.SaveProvider.Input.Path.ProviderPayload(rawValue: name),
+              session.endpoint.url.scheme == "https" else { throw CrewFailure.invalidInput }
+        return try await perform(mutation: true) { client in
+            try await client.saveProvider(.init(path: .init(provider: provider), body: .json(body))).accepted.body.json
+        }
+    }
+    public func testProvider(_ name: String, template: String, revision: Int, operation: String) async throws -> Components.Schemas.ProviderOperationResponse {
+        guard let provider = Operations.TestProvider.Input.Path.ProviderPayload(rawValue: name) else { throw CrewFailure.invalidInput }
+        return try await perform(mutation: true) { client in
+            try await client.testProvider(.init(path: .init(provider: provider),
+                body: .json(.init(expectedRevision: revision, operationId: operation, templateId: template)))).accepted.body.json
+        }
+    }
+    public func removeProvider(_ name: String, revision: Int, operation: String) async throws -> Components.Schemas.ProviderOperationResponse {
+        guard let provider = Operations.RemoveProvider.Input.Path.ProviderPayload(rawValue: name) else { throw CrewFailure.invalidInput }
+        return try await perform(mutation: true) { client in
+            try await client.removeProvider(.init(path: .init(provider: provider),
+                headers: .init(idempotencyKey: operation, ifMatch: String(revision)))).accepted.body.json
+        }
+    }
     public func models() async throws -> [Components.Schemas.QualifiedModel] {
         try await modelCatalog().models
     }
@@ -151,10 +178,16 @@ public actor NativeREST {
             guard values.count <= 3, Set(values.map(\.profileId)).count == values.count,
                   Set(values.map(\.modelId)).count == values.count else { throw CrewFailure.invalidResponse }
             for value in values { try ContractValidation.model(value) }
-            for registered in catalog.registeredProfiles ?? [] {
+            return catalog
+        }
+    }
+    public func hostedProfiles() async throws -> Components.Schemas.ListHostedProfilesResponse.RegisteredProfilesPayload {
+        try await perform { client in
+            let catalog = try await client.listHostedProfiles(.init()).ok.body.json
+            for registered in catalog.registeredProfiles {
                 try ContractValidation.text(registered.profile, bytes: 128, nonempty: true)
             }
-            return catalog
+            return catalog.registeredProfiles
         }
     }
     public func notifications(before: Int? = nil, limit: Int = 50) async throws -> Components.Schemas.NotificationInbox {

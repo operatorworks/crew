@@ -131,6 +131,7 @@ export async function registerProfiles(pool: Pool, config: ReadonlyMap<string, M
     keys.sort((a, b) => JSON.stringify([a.engine, a.name]).localeCompare(JSON.stringify([b.engine, b.name])));
     for (const { name, engine } of keys) await db.query("SELECT birbcrew_ts.lock_child_authority($1,$2)", [engine, name]);
     for (const [name, entry] of config) {
+      if (name.startsWith("managed-")) throw new Error("Reserved managed provider profile");
       spawnSchema.shape.profile.parse(name);
       if (typeof entry.accountId !== "string" || !entry.accountId.trim()) throw new Error("Missing profile account identity");
       const digest = createHash("sha256").update(entry.accountId).digest();

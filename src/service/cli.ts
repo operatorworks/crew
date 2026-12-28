@@ -30,7 +30,7 @@ async function main() {
     if (operation === "worker") {
       let stateDir = process.env.BIRBCREW_STATE_DIR;
       const heartbeat = process.env.BIRBCREW_WORKER_HEARTBEAT_FILE;
-      if (!stateDir || !configPath) throw new Error("Supply BIRBCREW_STATE_DIR and the trusted provider module path");
+      if (!stateDir) throw new Error("Supply BIRBCREW_STATE_DIR");
       if (heartbeat !== undefined) {
         if (!isAbsolute(heartbeat)) throw new Error("BIRBCREW_WORKER_HEARTBEAT_FILE must be an absolute path");
         await access(dirname(heartbeat), constants.W_OK).catch(() => {
@@ -42,13 +42,13 @@ async function main() {
       const { runMemberWorker } = await import("./worker.ts");
       const { registerProfiles } = await import("./deployment.ts");
       const { controlPoolBounds } = await import("./delegation-control.ts");
-      const { profiles, close } = await import(pathToFileURL(resolve(configPath)).href);
+      const { profiles, close } = configPath ? await import(pathToFileURL(resolve(configPath)).href) : {profiles:new Map()};
       const controlPool = new Pool({ connectionString: url, max: 2, ...controlPoolBounds });
       try {
         await mkdir(stateDir, { recursive: true, mode: 0o700 });
         stateDir = await realpath(stateDir);
         await registerProfiles(pool, profiles, stateDir);
-        await runMemberWorker({ store, temporal, profiles, configPath: resolve(configPath), stateDir, heartbeat, controlPool });
+        await runMemberWorker({ store, temporal, profiles, configPath: configPath && resolve(configPath), stateDir, heartbeat, controlPool });
       } finally {
         try { await controlPool.end(); }
         finally {

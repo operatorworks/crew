@@ -132,7 +132,7 @@ const parameters = (path) =>
     name,
     in: "path",
     required: true,
-    schema: { type: "string", format: "uuid" },
+    schema: name === "provider" ? {type:"string",enum:["openai","anthropic","opencode-go","cursor","opencode"]} : { type: "string", format: "uuid" },
   }));
 for (const [operationId, route] of Object.entries(routes)) {
   const operation = {
@@ -168,6 +168,10 @@ for (const [operationId, route] of Object.entries(routes)) {
   if (route.body)
     operation.requestBody = { required: true, content: content(route.body) };
   const binary = {schema:{type:"string",format:"binary"}};
+  if (operationId === "removeProvider") operation.parameters.push(
+    {in:"header",name:"Idempotency-Key",required:true,schema:{type:"string",format:"uuid"}},
+    {in:"header",name:"If-Match",required:true,schema:{type:"string",pattern:"^(0|[1-9][0-9]{0,9})$"}}
+  );
   if (operationId === "uploadImage") {
     operation.requestBody = {required:true,content:{"image/png":binary,"image/jpeg":binary}};
     operation.parameters.push({in:"header",name:"Idempotency-Key",required:true,schema:{type:"string",format:"uuid"}});
