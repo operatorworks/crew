@@ -189,7 +189,7 @@ struct CrewImagesView: View {
                                 if selected?.id == item.id {
                                     TextField("Describe the change", text: $change, axis: .vertical)
                                     Button("Generate four variations") { Task { await derived(item, iterate: true) } }
-                                        .disabled(sending || pending || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        .disabled(sending || pending || profile?.state != .ready || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                             } else { Text("This model cannot edit this picture.").font(.caption) }
                             Button("Delete picture", role: .destructive) { Task { do {
@@ -257,6 +257,9 @@ struct CrewImagesView: View {
     }
 
     private func recover() async {
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
         do {
             guard let draft = try await workspace.savedImageDraft(member: member.memberId) else { pending = false; return }
             let rest = try workspace.imageConnection()
@@ -272,6 +275,7 @@ struct CrewImagesView: View {
                 pending = false
                 pageStarts = []
                 acceptedID = draft.request.id
+                notice = "Request accepted."
             }
         } catch {
             await submissionFailed(error)
@@ -279,7 +283,7 @@ struct CrewImagesView: View {
     }
 
     private func derived(_ item: Components.Schemas.GenerateImageResponse, iterate: Bool) async {
-        guard !sending, !pending else { return }
+        guard !sending, !pending, profile?.state == .ready else { return }
         sending = true
         defer { sending = false }
         do {

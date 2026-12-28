@@ -115,16 +115,21 @@ import OpenAPIRuntime
         guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
         return rest
     }
-    public enum ImageCapacity: Error {
+    public enum ImageCapacity: Error, Equatable {
         case inputs, upload, generation
     }
 
     public struct ImageDraft: Codable, Sendable {
         public var pending = true
         public var request: Components.Schemas.GenerateImageBody
-        public var images: [Data]
-        var keys: [String]
-        var uploaded: [String?]
+        struct Input: Codable, Sendable {
+            let data: Data
+            var key = UUID().uuidString.lowercased()
+            var upload: Components.Schemas.UploadImageResponse?
+            var created = Date()
+        }
+        var inputs: [Input]
+        public var images: [Data] { inputs.map(\.data) }
         var generationAttempted = false
         var created: Date
     }
@@ -171,32 +176,37 @@ import OpenAPIRuntime
             guard let request else { return }
             guard images.count <= 10, images.allSatisfy({ !$0.isEmpty && $0.count <= 8*1024*1024 }),
                   images.reduce(0, { $0 + $1.count }) <= 32*1024*1024 else { throw ImageCapacity.inputs }
-            draft = ImageDraft(request: request, images: images, keys: images.map { _ in UUID().uuidString.lowercased() }, uploaded: Array(repeating: nil, count: images.count), created: Date())
-            if let saved, saved.created.addingTimeInterval(3600) > Date() {
-                for (index, image) in images.enumerated() {
-                    if let match = saved.images.firstIndex(of: image) {
-                        draft.keys[index] = saved.keys[match]
-                        draft.uploaded[index] = saved.uploaded[match]
-                        draft.created = saved.created
-                    }
-                }
+            let inputs = images.map { image in
+                saved?.inputs.first { input in
+                    input.data == image && (input.upload?.expiresAt ?? input.created.addingTimeInterval(3600)) > Date()
+                } ?? ImageDraft.Input(data: image)
             }
+            draft = ImageDraft(request: request, inputs: inputs, created: Date())
             try save(draft)
         }
-        for index in draft.images.indices where draft.uploaded[index] == nil {
+        for index in draft.inputs.indices where !draft.generationAttempted {
+            let input = draft.inputs[index]
+            if let upload = input.upload, upload.expiresAt > Date() { continue }
+            if input.upload != nil {
+                draft.inputs[index] = ImageDraft.Input(data: input.data)
+                try save(draft)
+            }
             try await session.validateBinding(binding)
             do {
-                let upload = try await rest.uploadImage(draft.images[index], key: draft.keys[index])
-                draft.uploaded[index] = upload.id
+                let upload = try await rest.uploadImage(input.data, key: draft.inputs[index].key)
+                draft.inputs[index].upload = upload
             } catch let failure as CrewFailure where [.capacity, .invalidInput, .notFound, .cursorExpired].contains(failure) {
                 draft.pending = false
+                if failure == .cursorExpired || failure == .notFound {
+                    draft.inputs[index] = ImageDraft.Input(data: input.data)
+                }
                 try save(draft)
                 if failure == .capacity { throw ImageCapacity.upload }
                 throw failure
             }
             try save(draft)
         }
-        draft.request.inputIds = draft.uploaded.compactMap { $0 }
+        draft.request.inputIds = draft.inputs.compactMap { $0.upload?.id }
         draft.generationAttempted = true
         try save(draft)
         try await session.validateBinding(binding)
@@ -204,7 +214,9 @@ import OpenAPIRuntime
             _ = try await rest.generateImage(member: member, draft.request)
         } catch let failure as CrewFailure where [.capacity, .invalidInput, .notFound, .cursorExpired].contains(failure) {
             draft.pending = false
-            if failure == .notFound || failure == .cursorExpired { draft.created = .distantPast }
+            if failure == .notFound || failure == .cursorExpired {
+                draft.inputs = draft.images.map { ImageDraft.Input(data: $0) }
+            }
             try save(draft)
             if failure == .capacity { throw ImageCapacity.generation }
             throw failure

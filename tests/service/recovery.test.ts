@@ -228,6 +228,11 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  await t.pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,revision,
    action,settings,state,send_intent,execution_digest,installation,generation) VALUES(ARRAY[$2::uuid,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],$2,0,'owner',$1,$2,'fixture','machine','local','fixture','1',
    'generate','{}','running',now(),'fixture',$3,1)`,[imageMember.member_id,imageId,randomUUID()]);
+ const queuedImage=randomUUID();
+ await t.pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,
+   submitted_digest,source_id,backend_id,model_id,revision,action,settings,state)
+   VALUES(ARRAY[$2::uuid,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],$2,0,'owner',$1,$2,
+     'queued','machine','local','fixture','1','generate','{}','waiting')`,[imageMember.member_id,queuedImage]);
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
  await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async dir=>{
   const artifacts=await t.hooks.snapshot(dir);
@@ -261,6 +266,8 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  await recovery.resume(t.hooks,manifest);
  assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
  assert.deepEqual((await restored.query('SELECT state,reserved,ack_pending FROM birbcrew_ts.image_operations WHERE request_id=$1',[imageId])).rows,[{state:'indeterminate',reserved:0,ack_pending:false}]);
+ assert.deepEqual((await restored.query('SELECT state,reserved,send_intent FROM birbcrew_ts.image_operations WHERE request_id=$1',[queuedImage])).rows,
+   [{state:'waiting',reserved:8388608,send_intent:null}]);
  assert.equal((await restored.query('SELECT FROM birbcrew_ts.image_models WHERE seen_at IS NOT NULL')).rowCount,0);
  const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
  assert.deepEqual(push,{active:false,token:null,generation:1},'restore erases captured APNs tokens and preserves their generation tombstones');

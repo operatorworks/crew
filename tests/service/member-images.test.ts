@@ -155,6 +155,9 @@ test("success reserves free global bytes owed to another owner's pending picture
   await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('machine',true,'{}',true)");
   const {rows:[binding]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
     VALUES('machine','fake','fixture','Fixture','ready','{}','1',now()) RETURNING profile`);
+  const {imageRoute}=await import("../../src/service/member-images.ts");
+  const {rows:[newcomer]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+    VALUES('newcomer',gen_random_uuid(),'image',$1) RETURNING member_id`,[binding.profile]);
   const owners=["rendering","other","two","three","four","five"];
   for(const owner of owners){
     const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
@@ -174,6 +177,9 @@ test("success reserves free global bytes owed to another owner's pending picture
           convert_to(repeat('p',8388608),'UTF8'),'fixture',0,now() FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,$4::int)) fixtures`,[owner,m.member_id,settings,owner==="rendering"?27:25]);
     }
   }
+  await pool.query("UPDATE birbcrew_ts.image_models SET actions=$1",[{generate:{defaults:settings,dimensions:[settings],maxPromptBytes:64,backendRandomness:true}}]);
+  await assert.rejects(store.transaction(db=>imageRoute(db,"newcomer","POST","/v1/members/"+newcomer.member_id+"/images",
+    {id:randomUUID(),operation:"generate",prompt:"fixture",settings:{},inputIds:[]})),{status:429});
   const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
   const source={id:"machine",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
     tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
@@ -295,7 +301,26 @@ test("four slots replay together, reroll with new seeds and iterate using the se
   const again={...edit,id:randomUUID()};
   await post(again);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.image_inputs")).rows[0].n,1);
-  await cancel(again.id);
+  const next={...body,id:randomUUID()};
+  await post(next);
+  const installation=randomUUID();
+  const source={id:"fixture",backend:"backend",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  let digest="";
+  const exhausted:NonNullable<Parameters<typeof dispatch>[2]>=async(_source,method,path,_headers,bytes)=>{
+    if(method==="PUT"){digest=hash(bytes!);return Buffer.from("{}");}
+    return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,
+      ...(digest?{state:"failed",reason:"resource_exhausted",digest}:{state:"unknown"})}));
+  };
+  await dispatch(store,source,exhausted);
+  await pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now() WHERE request_id=$1",[again.id]);
+  await dispatch(store,source,exhausted);
+  assert.deepEqual((await slots(again.id)).map(row=>row.evidence),["resource_exhausted",...Array(3).fill("batch_resource_exhausted")]);
+  assert.deepEqual((await slots(next.id)).map(row=>row.state),Array(4).fill("waiting"));
+  const {sweepImages}=await import("../../src/service/image-dispatcher.ts");
+  await sweepImages(store);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.image_pins WHERE request_id=ANY($1::uuid[])",[(await slots(again.id)).map(row=>row.request_id)])).rowCount,0);
+  await cancel(next.id);
   await pool.query("UPDATE birbcrew_ts.image_models SET actions=$1",[{generate:{...action,seed:{min:11,max:11}}}]);
   await assert.rejects(post({...body,id:randomUUID()}));
   const {summarizeNext}=await import("../../src/service/image-summaries.ts");
@@ -348,9 +373,9 @@ test("unavailable profiles yield to ready work; limits span members and owners",
   const dimensions={width:64,height:64};
   const actions={generate:{backendRandomness:true,defaults:dimensions,dimensions:[dimensions],maxPromptBytes:512}};
   await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('shared',true,'{}',true)");
-  async function member(owner:string,model:string){
+  async function member(owner:string,model:string,source="shared"){
     const {rows:[profile]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
-      VALUES('shared','backend',$1,$1,'ready',$2,'1',now()) RETURNING profile`,[model,actions]);
+      VALUES($3,'backend',$1,$1,'ready',$2,'1',now()) RETURNING profile`,[model,actions,source]);
     const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
       VALUES($1,gen_random_uuid(),'image',$2) RETURNING member_id`,[owner,profile.profile]);
     return (id=randomUUID())=>store.transaction(db=>imageRoute(db,owner,"POST","/v1/members/"+m.member_id+"/images",
@@ -375,4 +400,20 @@ test("unavailable profiles yield to ready work; limits span members and owners",
   assert.equal((await pool.query("SELECT evidence FROM birbcrew_ts.image_operations WHERE request_id=$1",[ready])).rows[0].evidence,"revision_changed");
   await pool.query("UPDATE birbcrew_ts.image_operations SET state='failed',finished_at=now(),reserved=0 WHERE batch_id=$1 AND slot IN (1,2)",[ready]);
   await assert.rejects(b(),{status:429});
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('independent',true,'{}',true)");
+  await pool.query("UPDATE birbcrew_ts.image_operations SET state='cancelled',finished_at=now(),reserved=0 WHERE model_id='stale'");
+  const submitIndependent=await member("independent-owner","independent","independent");
+  await submitIndependent();
+  const puts:string[]=[];
+  const dispatchSource=async(id:string)=>dispatch(store,{id,backend:"backend",origin:"https://fixture.invalid",scope:"shared",ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3",rejectUnauthorized:true}},
+    async(_source,method,path)=>{
+      if(method==="PUT"){puts.push(id);return Buffer.from("{}");}
+      return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,state:"unknown"}));
+    });
+  // Settle the last outdated candidate before holding one sent lease on each source.
+  await dispatchSource("shared");
+  await Promise.all([dispatchSource("shared"),dispatchSource("independent")]);
+  assert.deepEqual(puts.sort(),["independent","shared"]);
+
 });

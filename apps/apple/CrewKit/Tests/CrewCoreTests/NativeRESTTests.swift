@@ -640,26 +640,31 @@ private actor StorageGate {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let member = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
-    let request = Components.Schemas.GenerateImageBody(id: id, operation: .generate, prompt: "fixture", settings: .init(), inputIds: [])
+    let request = Components.Schemas.GenerateImageBody(id: id, operation: .edit, prompt: "fixture", settings: .init(), inputIds: [])
+    let input = UUID().uuidString.lowercased()
+    let upload = try JSONSerialization.data(withJSONObject: ["id": input, "digest": credentialHash,
+        "expiresAt": "2030-12-01T12:00:00.000Z"])
     let first = CrewWorkspace(vault: vault, directory: directory, transport: TestHTTP { call in
+        if call.operation == "uploadImage" { return json(201, upload) }
         if call.operation == "generateImage" { return json(503, Data(#"{"error":"retry_same_request"}"#.utf8)) }
         throw CrewFailure.unavailable
     }, hash: credentialDigest)
     await first.connect("https://crew.example")
-    await #expect(throws: CrewFailure.unknownOutcome) { try await first.submitImage(member: member, request) }
+    await #expect(throws: CrewFailure.unknownOutcome) { try await first.submitImage(member: member, request, images: [Data([137,80,78,71])]) }
     var draft = try #require(try await first.savedImageDraft(member: member))
     #expect(draft.pending && draft.generationAttempted)
     draft.created = Date().addingTimeInterval(-7200)
+    draft.inputs[0].upload?.expiresAt = .distantPast
     try JSONEncoder().encode(draft).write(to: directory.appending(path: "image-" + credentialHash + ".json"))
     let receipt = Components.Schemas.GenerateImageResponse(id: id, memberId: member, batchId: id,
         candidateIds: [id] + (0..<3).map { _ in UUID().uuidString.lowercased() }, slot: 0,
-        repeatAction: .generate, thumbnail: nil, summary: nil, status: .waiting,
+        repeatAction: .edit, thumbnail: nil, summary: nil, status: .waiting,
         settings: .init(width: 64, height: 64), evidence: nil, digest: nil, bytes: nil)
     let response = try JSONEncoder().encode(receipt)
     let http = TestHTTP { call in
         guard call.operation == "generateImage" else { throw CrewFailure.unavailable }
         let replay = try JSONDecoder().decode(Components.Schemas.GenerateImageBody.self, from: #require(call.body))
-        #expect(replay.id == id)
+        #expect(replay.id == id && replay.inputIds == [input])
         return json(202, response)
     }
     let restored = CrewWorkspace(vault: vault, directory: directory, transport: http, hash: credentialDigest)
@@ -667,4 +672,68 @@ private actor StorageGate {
     try await restored.submitImage(member: member, nil)
     #expect(try await restored.savedImageDraft(member: member) == nil)
     #expect(await http.calls.filter { $0.operation == "generateImage" }.count == 1)
+}
+
+@MainActor @Test func imageCapacityLeavesEditableDraftAndReusesUploadedInputs() async throws {
+    let fixture = try NativeFixtures.load(), vault = TestVault(try active(fixture))
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let member = UUID().uuidString.lowercased(), input = UUID().uuidString.lowercased()
+    let receipt = try JSONSerialization.data(withJSONObject: ["id": input, "digest": credentialHash,
+        "expiresAt": "2030-12-01T12:00:00.000Z"])
+    let http = TestHTTP { call in
+        switch call.operation {
+        case "uploadImage": return json(201, receipt)
+        case "generateImage": return json(429, Data(#"{"error":"capacity"}"#.utf8))
+        default: throw CrewFailure.unavailable
+        }
+    }
+    let workspace = CrewWorkspace(vault: vault, directory: directory, transport: http, hash: credentialDigest)
+    await workspace.connect("https://crew.example")
+    let images = [Data([137,80,78,71,13,10,26,10])]
+    for _ in 0..<2 {
+        let request = Components.Schemas.GenerateImageBody(id: UUID().uuidString.lowercased(), operation: .edit,
+            prompt: "fixture", settings: .init(), inputIds: [])
+        await #expect(throws: CrewWorkspace.ImageCapacity.generation) {
+            try await workspace.submitImage(member: member, request, images: images)
+        }
+        let saved = try #require(try await workspace.savedImageDraft(member: member))
+        #expect(!saved.pending)
+        #expect(saved.request.id == request.id && saved.request.inputIds == [input])
+    }
+    #expect(await http.calls.filter { $0.operation == "uploadImage" }.count == 1)
+    #expect(await http.calls.filter { $0.operation == "generateImage" }.count == 2)
+}
+
+@MainActor @Test func uploadCapacityKeepsInputsEditableBeforeGeneration() async throws {
+    let fixture = try NativeFixtures.load(), vault = TestVault(try active(fixture))
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let member = UUID().uuidString.lowercased()
+    let gate = StorageGate()
+    let http = TestHTTP { call in
+        if call.operation == "uploadImage" {
+            await gate.pause()
+            return json(429, Data(#"{"error":"capacity"}"#.utf8))
+        }
+        throw CrewFailure.unavailable
+    }
+    let workspace = CrewWorkspace(vault: vault, directory: directory, transport: http, hash: credentialDigest)
+    await workspace.connect("https://crew.example")
+    let request = Components.Schemas.GenerateImageBody(id: UUID().uuidString.lowercased(), operation: .edit,
+        prompt: "fixture", settings: .init(), inputIds: [])
+    let images = [Data([137,80,78,71,13,10,26,10])]
+    await #expect(throws: CrewWorkspace.ImageCapacity.inputs) {
+        try await workspace.submitImage(member: member, request, images: [Data()])
+    }
+    let sending = Task { try await workspace.submitImage(member: member, request, images: images) }
+    await gate.waitForWrite()
+    await #expect(throws: CrewFailure.conflict) {
+        try await workspace.submitImage(member: member, request, images: images)
+    }
+    await gate.release()
+    await #expect(throws: CrewWorkspace.ImageCapacity.upload) { try await sending.value }
+    let saved = try #require(try await workspace.savedImageDraft(member: member))
+    #expect(!saved.pending && !saved.generationAttempted && saved.images == images)
+    #expect(await http.calls.allSatisfy { $0.operation != "generateImage" })
 }
