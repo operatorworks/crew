@@ -1,6 +1,6 @@
 # Offer Ming through local image discovery
 
-Status: Blocked for live qualification. Planning only.
+Status: Reviewed for implementation. Generic CPU work can start. Private backend work requires its repository. Live qualification also requires the verified staged runtime and operator window.
 
 On Dec 28 Matt requested vernonleon/Ming-Image-0.2-Design-abliterated for design-focused text-to-image generation. Success means an authorized owner can discover a fresh qualified profile, create an image crew member, submit a text prompt and retrieve its PNG. Removing qualification must prevent another generation on that profile.
 
