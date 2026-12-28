@@ -341,3 +341,38 @@ test("reroll spends unused seeds first even in a narrow variation range",()=>{
     for(let value=4;value<=max;value++)assert.ok(seeds.includes(value));
   }
 });
+
+test("unavailable profiles yield to ready work; limits span members and owners",async t=>{
+  const {store,pool}=await nativeDatabase(t);
+  const {imageRoute}=await import("../../src/service/member-images.ts");
+  const dimensions={width:64,height:64};
+  const actions={generate:{backendRandomness:true,defaults:dimensions,dimensions:[dimensions],maxPromptBytes:512}};
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('shared',true,'{}',true)");
+  async function member(owner:string,model:string){
+    const {rows:[profile]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+      VALUES('shared','backend',$1,$1,'ready',$2,'1',now()) RETURNING profile`,[model,actions]);
+    const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+      VALUES($1,gen_random_uuid(),'image',$2) RETURNING member_id`,[owner,profile.profile]);
+    return (id=randomUUID())=>store.transaction(db=>imageRoute(db,owner,"POST","/v1/members/"+m.member_id+"/images",
+      {id,operation:"generate",settings:{},inputIds:[],prompt:"fixture"}));
+  }
+  const a=await member("first","stale"), b=await member("first","ready"), c=await member("second","other"), d=await member("third","extra");
+  await a();
+  await pool.query("UPDATE birbcrew_ts.image_models SET seen_at=NULL WHERE model_id='stale'");
+  const ready=randomUUID();
+  await b(ready);
+  await assert.rejects(b(),{status:429});
+  await c(); await c();
+  await assert.rejects(d(),{status:429});
+  await pool.query("UPDATE birbcrew_ts.image_models SET revision='2' WHERE model_id='ready'");
+  const installation=randomUUID();
+  await dispatch(store,{id:"shared",backend:"backend",origin:"https://fixture.invalid",scope:"shared",ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3",rejectUnauthorized:true}},
+    async(_source,method,path)=>{
+      assert.equal(method,"GET");
+      return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,state:"unknown"}));
+    });
+  assert.equal((await pool.query("SELECT evidence FROM birbcrew_ts.image_operations WHERE request_id=$1",[ready])).rows[0].evidence,"revision_changed");
+  await pool.query("UPDATE birbcrew_ts.image_operations SET state='failed',finished_at=now(),reserved=0 WHERE batch_id=$1 AND slot IN (1,2)",[ready]);
+  await assert.rejects(b(),{status:429});
+});

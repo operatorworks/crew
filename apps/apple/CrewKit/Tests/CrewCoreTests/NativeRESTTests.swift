@@ -634,3 +634,37 @@ private actor StorageGate {
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: "hello").reply == "done")
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request).status == .completed)
 }
+
+@MainActor @Test func imageDraftReplaysAfterUploadWindowAndReleasesAfterAcceptance() async throws {
+    let fixture = try NativeFixtures.load(), vault = TestVault(try active(fixture))
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let member = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
+    let request = Components.Schemas.GenerateImageBody(id: id, operation: .generate, prompt: "fixture", settings: .init(), inputIds: [])
+    let first = CrewWorkspace(vault: vault, directory: directory, transport: TestHTTP { call in
+        if call.operation == "generateImage" { return json(503, Data(#"{"error":"retry_same_request"}"#.utf8)) }
+        throw CrewFailure.unavailable
+    }, hash: credentialDigest)
+    await first.connect("https://crew.example")
+    await #expect(throws: CrewFailure.unknownOutcome) { try await first.submitImage(member: member, request) }
+    var draft = try #require(try await first.savedImageDraft(member: member))
+    #expect(draft.pending && draft.generationAttempted)
+    draft.created = Date().addingTimeInterval(-7200)
+    try JSONEncoder().encode(draft).write(to: directory.appending(path: "image-" + credentialHash + ".json"))
+    let receipt = Components.Schemas.GenerateImageResponse(id: id, memberId: member, batchId: id,
+        candidateIds: [id] + (0..<3).map { _ in UUID().uuidString.lowercased() }, slot: 0,
+        repeatAction: .generate, thumbnail: nil, summary: nil, status: .waiting,
+        settings: .init(width: 64, height: 64), evidence: nil, digest: nil, bytes: nil)
+    let response = try JSONEncoder().encode(receipt)
+    let http = TestHTTP { call in
+        guard call.operation == "generateImage" else { throw CrewFailure.unavailable }
+        let replay = try JSONDecoder().decode(Components.Schemas.GenerateImageBody.self, from: #require(call.body))
+        #expect(replay.id == id)
+        return json(202, response)
+    }
+    let restored = CrewWorkspace(vault: vault, directory: directory, transport: http, hash: credentialDigest)
+    await restored.connect("https://crew.example")
+    try await restored.submitImage(member: member, nil)
+    #expect(try await restored.savedImageDraft(member: member) == nil)
+    #expect(await http.calls.filter { $0.operation == "generateImage" }.count == 1)
+}
