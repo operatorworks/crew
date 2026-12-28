@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import json
 import hashlib
+import fcntl
+import tempfile
 import stat
 from pathlib import Path
 import os
@@ -49,7 +51,7 @@ def invocation(cfg, name, turn=False, state=None, recovery=False):
             '-p', 'RootImage='+cfg.vm_root_image, *mount, '-p', 'PrivateDevices=yes',
             '-p','InaccessiblePaths=-/run/systemd/journal -/dev/log', '-p', 'ProtectSystem=strict', '-p', 'ProtectHome=yes', '-p', 'ProtectProc=invisible',
             '-p', 'TemporaryFileSystem=/tmp:size=16M,nosuid,nodev,noexec', '-p', 'NoNewPrivileges=yes',
-            '-p', 'CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL', '-p', 'KillMode=control-group', '-p', 'LimitCORE=0',
+            '-p', 'CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL', '-p', 'KillMode=control-group', '-p', 'TimeoutStopSec=3s', '-p', 'LimitCORE=0',
             '-p', 'MemoryMax='+memory, '-p', 'TasksMax=64', '-p', 'RuntimeMaxSec='+('175' if turn else '30'),
             '-p', 'BindsTo=crew-provider-validation-launcher.service',
             '/usr/bin/unshare', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc',
@@ -57,37 +59,112 @@ def invocation(cfg, name, turn=False, state=None, recovery=False):
             '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs', *runner]
 
 
-def pin_state(cfg, member, name):
+def record_runner(path, name):
+    # Atomically publish a complete, exclusive marker before allowing execution.
+    with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
+        stream.write(name.encode('ascii'))
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.link(stream.name,path)
+        parent = os.open(path.parent,os.O_DIRECTORY|os.O_RDONLY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+
+
+def private_state_root(cfg):
     # Only controller-returned identity selects a root. Its parents remain
     # root-owned. The runner receives just this open directory as /state.
     root = Path(cfg.state_dir)
     info = root.lstat()
     if root.resolve() != root or info.st_uid != 0 or info.st_mode & 0o077 or not stat.S_ISDIR(info.st_mode):
         raise RuntimeError()
-    identity = hashlib.sha256(json.dumps([member[key] for key in (
-        'ownerId','memberId','conversationId','engine','profile')]).encode()).hexdigest()
     for parent in root.parents:
         info = parent.stat()
         if info.st_uid != 0 or info.st_mode & 0o022:
             raise RuntimeError()
+    return root
+
+
+def pin_state(cfg, member, name):
+    root = private_state_root(cfg)
+    identity = hashlib.sha256(json.dumps([member[key] for key in (
+        'ownerId','memberId','conversationId','engine','profile')]).encode()).hexdigest()
     fence = root / (identity+'.active')
-    with fence.open('x') as marker:
-        marker.write(name)
-        marker.flush()
-        os.fsync(marker.fileno())
-    directory = root / identity
-    directory.mkdir(mode=0o700,exist_ok=True)
-    fd = os.open(directory,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+    record_runner(fence,name)
     try:
-        os.fchown(fd,cfg.runner_host_uid,cfg.runner_host_uid)
-        os.fchmod(fd,0o700)
+        directory = root / identity
+        directory.mkdir(mode=0o700,exist_ok=True)
+        fd = os.open(directory,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+        try:
+            os.fchown(fd,cfg.runner_host_uid,cfg.runner_host_uid)
+            os.fchmod(fd,0o700)
+        except BaseException:
+            os.close(fd)
+            raise
     except BaseException:
-        os.close(fd)
+        fence.unlink()
         raise
     return fd, fence, directory
 
 
+async def acknowledge_death(cfg, ticket):
+    async with asyncio.timeout(5):
+        control, sender = await asyncio.open_unix_connection(cfg.resolver_socket)
+        try:
+            sender.write(b'stopped '+ticket.encode()+b'\n')
+            await sender.drain()
+            if await control.readline() != b'stopped\n':
+                raise RuntimeError()
+        finally:
+            sender.close()
+
+
+async def stop_vm_runner(name):
+    # Collected transient units have already stopped. list-units distinguishes
+    # an empty match from a failed connection to the service manager.
+    if await command('systemctl','list-units','--no-legend','--plain','--state=active,activating,deactivating,reloading',name+'.service'):
+        await command('systemctl','stop',name+'.service')
+
+
+async def stop_runner(cfg, proc, name):
+    if proc.returncode is None:
+        proc.kill()
+    # The service/container can still hold our pipes after the client exits.
+    # Stop its process tree before waiting for those file descriptors to close.
+    if cfg.oci_image:
+        await command('docker','rm','-f',name)
+    else:
+        await stop_vm_runner(name)
+    await asyncio.wait_for(proc.wait(),10)
+
+
+async def reconcile_deaths(cfg, root):
+    for marker in sorted(root.glob('*.active')) + sorted(root.glob('*.launch')):
+        if not marker.is_file() or marker.is_symlink() or marker.stat().st_uid != 0:
+            raise RuntimeError()
+        name = marker.read_text()
+        if not re.fullmatch(r'crew-provider-[0-9a-f-]{36}', name):
+            raise RuntimeError()
+        if cfg.oci_image:
+            # Reaping was scoped to this installation. Confirm the exact name is gone.
+            if await command('docker','ps','-aq','--filter','name=^/'+name+'$'):
+                raise RuntimeError()
+        else:
+            await stop_vm_runner(name)
+        if marker.suffix == '.launch':
+            await acknowledge_death(cfg,str(uuid.UUID(marker.stem)))
+        marker.unlink()
+
+
 async def serve(cfg):
+    root = private_state_root(cfg) if cfg.state_dir else None
+    if root:
+        # Hold the open description for this server's entire life.
+        ownership = (root / '.launcher.lock').open('a')
+        fcntl.flock(ownership,fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     label = 'crew.provider.validation='+cfg.installation
     if cfg.oci_image:
         # Reap validation containers from this installation after a launcher crash.
@@ -95,6 +172,8 @@ async def serve(cfg):
             if not re.fullmatch(rb'[a-f0-9]{12,64}', old):
                 raise RuntimeError()
             await command('docker', 'rm', '-f', old.decode())
+    if root:
+        await reconcile_deaths(cfg,root)
     quota = asyncio.Semaphore(4)
 
     async def accept(reader, writer):
@@ -140,14 +219,7 @@ async def serve(cfg):
                 await asyncio.gather(watcher, return_exceptions=True)
             try:
                 if proc:
-                    if proc.returncode is None:
-                        proc.kill()
-                    await proc.wait()
-                    if cfg.oci_image:
-                        await command('docker', 'rm', '-f', name)
-                    else:
-                        with contextlib.suppress(RuntimeError):
-                            await command('systemctl', 'stop', name+'.service')
+                    await stop_runner(cfg,proc,name)
             finally:
                 writer.close()
 
@@ -157,14 +229,14 @@ async def serve(cfg):
         tasks = []
         result = None
         pinned = None
-        dispatched = False
+        launch_marker = None
         name = 'crew-provider-'+str(uuid.uuid4())
         try:
             sock = writer.get_extra_info('socket')
             _, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != cfg.supervisor_uid or quota.locked():
+            if uid != cfg.supervisor_uid:
                 return
-            async with quota, asyncio.timeout(170):
+            async with asyncio.timeout(3):
                 msg = json.loads(await reader.readline())
                 if msg == {'purpose':'health'}:
                     control, resolver = await asyncio.open_unix_connection(cfg.resolver_socket)
@@ -174,6 +246,9 @@ async def serve(cfg):
                         writer.write(b'available\n')
                         await writer.drain()
                     return
+            if quota.locked():
+                return
+            async with quota, asyncio.timeout(170):
                 qualify = msg.get('purpose') == 'qualify'
                 recovery = False
                 if qualify:
@@ -195,6 +270,11 @@ async def serve(cfg):
                     await resolver.drain()
                     member = json.loads(await control.readline())
                     recovery = member.pop('purpose') == 'recovery'
+                    if root is None:
+                        raise RuntimeError()
+                    path = root / (ticket+'.launch')
+                    record_runner(path,name)
+                    launch_marker = path
                     if member['engine'] in {'codex','claude'}:
                         pinned = pin_state(cfg,member,name)
                 mount = None
@@ -218,7 +298,6 @@ async def serve(cfg):
                         return
                     if reader.at_eof() or control.at_eof():
                         return
-                    dispatched = True
                     payload = {**msg, **scope}
                     tasks.append(asyncio.create_task(control.read(1)))
                 proc.stdin.write(json.dumps(payload, separators=(',', ':')).encode()+b'\n')
@@ -240,15 +319,7 @@ async def serve(cfg):
                 resolver.close()
             try:
                 if proc:
-                    if proc.returncode is None:
-                        proc.kill()
-                    await proc.wait()
-                    if cfg.oci_image:
-                        await command('docker','rm','-f',name)
-                    else:
-                        # systemd-run --wait acknowledges after the whole unit stops.
-                        if proc.returncode != 0:
-                            await command('systemctl','stop',name+'.service')
+                    await stop_runner(cfg,proc,name)
                 if pinned:
                     if not os.path.samestat(os.fstat(pinned[0]),pinned[2].lstat()):
                         raise RuntimeError()
@@ -257,15 +328,9 @@ async def serve(cfg):
                     writer.write(result)
                     await writer.drain()
                     writer.close()
-                if dispatched:
-                    control, sender = await asyncio.open_unix_connection(cfg.resolver_socket)
-                    try:
-                        sender.write(b'stopped '+ticket.encode()+b'\n')
-                        await sender.drain()
-                        if await asyncio.wait_for(control.readline(),5) != b'stopped\n':
-                            return
-                    finally:
-                        sender.close()
+                if launch_marker:
+                    await acknowledge_death(cfg,ticket)
+                    launch_marker.unlink()
             finally:
                 if pinned:
                     os.close(pinned[0])

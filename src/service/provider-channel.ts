@@ -4,7 +4,7 @@ import {authenticateUnixPeer} from "./unix-peer.ts";
 import {runnerResultSchema} from "./supervisor.ts";
 import type {Checkpoint} from "./domain.ts";
 
-export async function runManagedLaunch(id: string, text: string, checkpoint: Checkpoint | null,
+async function exchange(id: string, text: string, checkpoint: Checkpoint | null,
   projectContext: string | undefined, signal: AbortSignal) {
   const path = process.env.CREW_PROVIDER_TURN_SOCKET;
   if (!path) throw new Error("managed_launcher_unavailable");
@@ -21,10 +21,22 @@ export async function runManagedLaunch(id: string, text: string, checkpoint: Che
       if (size > 5*1024*1024) throw new Error("managed_result_unavailable");
       chunks.push(chunk);
     }
-    const result = runnerResultSchema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-    if (result.kind === "delegated") throw new Error("managed_result_unavailable");
-    return result;
+    return JSON.parse(Buffer.concat(chunks).toString()) as unknown;
   } finally { socket.destroy(); }
+}
+
+export async function runManagedLaunch(...args:Parameters<typeof exchange>) {
+  const result = runnerResultSchema.parse(await exchange(...args));
+  if (result.kind !== "complete") throw new Error("managed_result_unavailable");
+  return result;
+}
+
+export async function recoverManagedProposal(...args:Parameters<typeof exchange>) {
+  const reply = await exchange(...args);
+  if (reply === null) return null;
+  const result = runnerResultSchema.parse(reply);
+  if (result.kind !== "pending") throw new Error("managed_recovery_unavailable");
+  return result;
 }
 
 export async function qualifyManagedLauncher(path: string, engine?: string) {

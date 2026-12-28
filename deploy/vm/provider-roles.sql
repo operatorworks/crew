@@ -54,5 +54,5 @@ GRANT SELECT(conversation_id,request_id,token) ON birbcrew_ts.native_stop_reques
 GRANT USAGE ON SCHEMA birbcrew_ts TO :"supervisor";
 GRANT SELECT ON birbcrew_ts.schema_versions TO :"supervisor";
 GRANT SELECT, UPDATE(status,lease_until,poller_id) ON birbcrew_ts.provider_models TO :"supervisor";
-GRANT INSERT, SELECT(launch_id) ON birbcrew_ts.provider_turn_launches TO :"supervisor";
+GRANT INSERT, SELECT(launch_id,conversation_id,request_id,token,profile,revision,purpose,consumed) ON birbcrew_ts.provider_turn_launches TO :"supervisor";
 COMMIT;

@@ -15,7 +15,7 @@ const command = z.strictObject({
   template:providerTemplate.extend({policyDigest:z.string()}),
   secrets:z.record(z.string(),z.string().regex(/^[!-~]{1,4096}$/)),
   member:conversationKey.extend({memberId:z.uuid(),profile:z.string().regex(/^managed-[a-f0-9]{64}$/),engine:engineSchema}),
-  recoveryTool:z.enum(["record_work_item","choose_next_step"]).optional(),runId:z.uuid(),text:turnRequestSchema.shape.text,checkpoint:checkpointSchema.nullable(),projectContext:z.string().optional(),
+  recovery:z.literal(true).optional(),recoveryTool:z.enum(["record_work_item","choose_next_step"]).optional(),runId:z.uuid(),text:turnRequestSchema.shape.text,checkpoint:checkpointSchema.nullable(),projectContext:z.string().optional(),
 });
 
 if (import.meta.main) {
@@ -36,8 +36,12 @@ if (import.meta.main) {
     }
     const input = command.parse(data);
     const {template,member,secrets} = input;
-    if (input.recoveryTool) {
+    if (input.recovery) {
       if (member.engine !== "claude" || template.provider !== "anthropic" || Object.keys(secrets).length) throw new Error();
+      if (!input.recoveryTool) {
+        await new Promise<void>(resolve => process.stdout.write("null\n",() => resolve()));
+        process.exit(0);
+      }
       const result = await recoverClaudeProposal({text:input.text,checkpoint:input.checkpoint,threadId:member.conversationId,
         runId:input.runId,signal:AbortSignal.timeout(15000)},{ownerId:member.ownerId,memberId:member.memberId,
         stateDir:"/state",model:template.model,apiKey:"",baseUrl:"https://api.anthropic.com"},input.recoveryTool);

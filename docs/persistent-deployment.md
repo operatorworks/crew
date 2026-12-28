@@ -213,7 +213,9 @@ to fail (**unverified** on a cluster).
 
 ## Database role
 
-Each gateway, worker and members CLI process calls `MemberStore.migrate()` at startup
+For paired devices and managed providers, run `node src/service/migrate.ts` with the migration-owner login before starting services. Apply the runtime grants in `deploy/vm/provider-roles.sql` following the [VM installation instructions](../deploy/vm/README.md). These services check the schema version at startup.
+
+The legacy gateway, worker and members CLI call `MemberStore.migrate()` at startup
 with the `BIRBCREW_DATABASE_URL` role. That role runs the `birbcrew_ts`
 migrations, under an advisory lock, and owns the schema it creates. Give Crew
 its own database and role, separate from Temporal persistence.

@@ -68,6 +68,9 @@ export async function runProviderController(store: MemberStore, path: string, si
   await store.requireCurrentSchema();
   while (!signal.aborted) {
     const templates = await providerTemplates();
+    await store.pool.query(`UPDATE birbcrew_ts.provider_models SET status='unavailable'
+      WHERE status='checking' AND validated_at IS NULL AND probe_consumed_at IS NOT NULL
+        AND validation_after<=clock_timestamp()`);
     const {rows} = await store.pool.query(`SELECT profile FROM birbcrew_ts.provider_models
       WHERE validated_at IS NULL AND validation_after<=clock_timestamp() AND status IN ('stored','checking','unavailable')
       AND (policy_digest=ANY($1::text[]) OR (policy_digest=ANY($2::text[]) AND probe_consented_at IS NOT NULL AND probe_consumed_at IS NULL)) ORDER BY validation_after,profile LIMIT 64`,

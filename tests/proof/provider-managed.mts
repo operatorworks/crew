@@ -15,7 +15,7 @@ import {Client,Connection} from "@temporalio/client";
 import {nativeDatabase,enrolled} from "../service/native-fixtures.ts";
 import {createDeviceGateway} from "../../src/service/device-api.ts";
 import {MemberClient} from "../../src/service/client.ts";
-test("fresh provider save activates a leased poller and completes one isolated fixture turn",async t=>{
+test("paired provider settings activate five isolated engine lanes alongside image generation",async t=>{
  let cleanupDB: ()=>Promise<void> = async () => {};
  const {pool,auth}=await nativeDatabase({after:(fn:()=>Promise<void>)=>{cleanupDB=fn}} as TestContext);
  const dir=process.env.PROOF_DIR!;
@@ -168,14 +168,48 @@ test("fresh provider save activates a leased poller and completes one isolated f
  assert.equal((await (await fetch(base+"/v1/hosted-profiles",{headers:{authorization:header}})).json()).registeredProfiles.length,1);
  const history=await temporal.workflow.getHandle(conversationWorkflowId(member.memberId,conversation.conversationId)).fetchHistory();
  await writeFile(evidence+"/temporal.json",JSON.stringify(history));
+ let historyIndex=0;
+ for await (const execution of temporal.workflow.list()) {
+   const recorded=await temporal.workflow.getHandle(execution.workflowId,execution.runId).fetchHistory();
+   await writeFile(evidence+"/workflow-"+(++historyIndex)+".json",JSON.stringify(recorded));
+ }
+ for(const child of children) {
+   for(const field of ["cmdline","environ","status"]){
+     await writeFile(evidence+"/process-"+child.pid+"-"+field,await readFile("/proc/"+child.pid+"/"+field));
+   }
+ }
+ const fixtureVolume=process.env.PROOF_VOLUME!;
+ assert.match(fixtureVolume,/^crew-provider-proof-[a-f0-9]{32}$/);
+ const stateArchive=execFileSync("docker",["run","--rm","--network","none","-v",fixtureVolume+":/state:ro",
+   "python:3.13.12-slim-bookworm","tar","-C","/state","-cf","-","."],{maxBuffer:16*1024*1024});
+ await writeFile(evidence+"/runner-state.tar",stateArchive);
  const dump=execFileSync("docker",["exec",container,"pg_dump","-U","postgres","--data-only",
    "--exclude-table-data=birbcrew_ts.provider_secrets",dbName],{maxBuffer:32*1024*1024,stdio:["ignore","pipe","pipe"]});
  await writeFile(evidence+"/public-data.sql",dump);
  await writeFile(evidence+"/children.log",await readFile(dir+"/children.log"));
- await writeFile(evidence+"/staged.diff",execFileSync("git",["diff","--cached"],{maxBuffer:16*1024*1024}));
+ const stagedTree=execFileSync("git",["write-tree"],{encoding:"utf8"}).trim();
+ execFileSync("git",["archive","--format=tar","--output="+evidence+"/index.tar",stagedTree]);
  const scanned=JSON.parse(execFileSync("python3",["scripts/scan-provider-evidence.py",evidence],{input:secret,encoding:"utf8"}));
  assert.equal(scanned.matchingFiles,0);
  assert.ok(scanned.files>=8);
+ const oldGeneration=(await pool.query("SELECT poller_id FROM birbcrew_ts.provider_models WHERE profile=$1",[profile])).rows[0].poller_id;
+ const workerExit=once(children[1],"exit");
+ const lost=await pool.query(`SELECT pg_terminate_backend(l.pid) AS ended FROM pg_locks l
+   JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.usename='provider_supervisor' AND l.locktype='advisory'
+   AND ((l.classid::bigint<<32) | l.objid::bigint)=hashtextextended('crew.provider-pollers',0) AND l.granted`);
+ assert.deepEqual(lost.rows,[{ended:true}]);
+ const [code]=await Promise.race([workerExit,delay(15000).then(()=>{throw Error("worker did not exit on guard loss")})]);
+ assert.notEqual(code,0);
+ const replacement=spawn(process.execPath,["src/service/cli.ts","worker"],{env:{...config,
+   BIRBCREW_DATABASE_URL:roleUrl("provider_supervisor"),CREW_PROVIDER_TURN_SOCKET:dir+"/socket/turn.sock"},
+   stdio:["ignore",log.fd,log.fd]});
+ children.push(replacement);
+ let renewed=false;
+ for(let i=0;i<90&&!renewed;i++){
+   renewed=!!(await pool.query("SELECT 1 FROM birbcrew_ts.provider_models WHERE profile=$1 AND lease_until>clock_timestamp() AND poller_id<>$2",[profile,oldGeneration])).rowCount;
+   if(!renewed)await delay(250);
+ }
+ assert.ok(renewed,"replacement worker reacquired its managed lease");
  const held={...req,requestId:randomUUID(),text:"hold"};
  const pending=conn.withDeadline(Date.now()+30000,()=>client.submit(held)).catch(()=>undefined);
  let admitted=false;
@@ -184,7 +218,7 @@ test("fresh provider save activates a leased poller and completes one isolated f
    if(!admitted)await delay(100);
  }
  assert.ok(admitted);
- const workerPid=children[1].pid!;
+ const workerPid=replacement.pid!;
  const childPids=(await readFile(`/proc/${workerPid}/task/${workerPid}/children`,"utf8")).trim().split(/\s+/);
  const supervisors=[];
  for (const pid of childPids) {

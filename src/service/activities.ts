@@ -1,5 +1,5 @@
 import {issueRecoveryLaunch} from "./provider-turn.ts";
-import {runManagedLaunch} from "./provider-channel.ts";
+import {recoverManagedProposal} from "./provider-channel.ts";
 import { storeActivityFailure } from "./failure-type.ts";
 import { nativeProposal } from "./deferral.ts";
 import type { z } from "zod";
@@ -84,8 +84,8 @@ export function memberActivities(store: MemberStore, supervisor: Supervisor, pro
           if (!managed || managed.profile !== member.profile || engine !== "claude") return null;
           const id = await store.transaction(db => issueRecoveryLaunch(db,member,request.requestId,token,managed.poller));
           if (!id) return null;
-          const result = await runManagedLaunch(id,request.text,checkpoint,undefined,signal);
-          if (result.kind !== "pending") return null;
+          const result = await recoverManagedProposal(id,request.text,checkpoint,undefined,signal);
+          if (!result) return null;
           const approval = await ledger.propose({ownerId:request.ownerId,conversationId:request.conversationId,
             requestId:request.requestId,memberId:member.memberId,token,invocationId:request.requestId,
             nativeCallId:result.proposal.nativeCallId,toolName:result.proposal.name,arguments:result.proposal.arguments},result.checkpoint,{recoverStopped:true});

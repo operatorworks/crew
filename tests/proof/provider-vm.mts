@@ -9,6 +9,7 @@ try {
  await vm.start();
  await vm.fs.writeFile("/tmp/provider-launcher.py",await readFile("deploy/provider/validation-launcher.py"));
  await vm.fs.writeFile("/tmp/provider-proof.sh",await readFile("tests/proof/provider-vm.sh"));
+ await vm.fs.writeFile("/tmp/provider-vm-turns.py",await readFile("tests/proof/provider-vm-turns.py"));
  const r=await vm.exec(["/bin/bash","/tmp/provider-proof.sh"]);
  console.log(r.exitCode,r.stdout,r.stderr);if(r.exitCode)process.exitCode=1;
 } finally {await vm.close();}

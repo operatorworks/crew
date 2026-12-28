@@ -132,7 +132,10 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
     }
     const managedSocket = process.env.CREW_PROVIDER_TURN_SOCKET;
     if (managedSocket || (profiles.size && configPath)) supervisor = await startSupervisor(configPath ?? "", stateDir);
-    if (managedSocket && supervisor) stopProviders = await startProviderPollers(store,supervisor,connection,namespace,stateDir,managedSocket);
+    const disconnected = Promise.withResolvers<void>();
+    if (managedSocket && supervisor) {
+      stopProviders = await startProviderPollers(store,supervisor,connection,namespace,stateDir,managedSocket,disconnected.resolve);
+    }
     for (const [profile, engines] of profiles) {
       for (const engine of engineSchema.options) {
         if (!engines[engine]) continue;
@@ -155,7 +158,7 @@ export async function runMemberWorker({ store, temporal, profiles, configPath, s
       });
     };
     beats = heartbeat === undefined ? undefined : setInterval(beat, 5000);
-    if (supervisor) await Promise.race([Promise.all(running), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
+    if (supervisor) await Promise.race([Promise.all(running), disconnected.promise.then(() => { throw new Error("Provider poller database session ended"); }), supervisor.exited.then(() => { throw new Error("SDK supervisor stopped"); })]);
     else await Promise.all(running);
   } finally {
     clearInterval(beats);

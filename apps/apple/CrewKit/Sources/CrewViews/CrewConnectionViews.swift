@@ -160,6 +160,9 @@ private struct ProviderAccountForm: View {
                     }))
                     if let model = current.models.first(where: { $0.templateId == template.id }) {
                         Text(verbatim: model.status.rawValue).font(.caption)
+                        if case .case2 = template.validation, model.status == .unavailable {
+                            Text("Replace the key to authorize a new connection test.").font(.caption)
+                        }
                         if let slot, case .case2(let budget) = template.validation, model.status == .stored {
                             Text("One paid request, up to \(budget.maxInputTokens) input and \(budget.maxOutputTokens) output tokens.")
                             Button("Test connection") {

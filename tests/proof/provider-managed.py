@@ -88,7 +88,7 @@ process.stdout.write(result+'\\n');
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
             environment = {key:os.environ[key] for key in ('HOME','PATH','LANG') if key in os.environ}
             subprocess.run(['node','--test','tests/proof/provider-managed.mts'], check=True, timeout=230, env={
-                **environment,'DD_TRACE_ENABLED':'false','PROOF_DIR':directory,'PROOF_POSTGRES':postgres,
+                **environment,'DD_TRACE_ENABLED':'false','PROOF_DIR':directory,'PROOF_POSTGRES':postgres,'PROOF_VOLUME':volume,
                 'BIRBCREW_TEST_DATABASE_URL':'postgresql://postgres@'+run('docker','port',postgres,'5432/tcp')+'/postgres',
                 'BIRBCREW_TEMPORAL_ADDRESS':'127.0.0.1:'+port,'BIRBCREW_TEMPORAL_NAMESPACE':name})
         finally:

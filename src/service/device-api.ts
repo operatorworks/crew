@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { jobObserverInput, observeJob } from "./job-observer.ts";
+import {currentPolicyDigests} from "./provider-bindings.ts";
 import { NativeAgents, phoneProfilesSql } from "./native-agents.ts";
 import { routeJob, nativeQuery } from "./job-api.ts";
 import { z } from "zod";
@@ -92,8 +93,8 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       const text = sending ? modelRoutes.sendHostedTurn.body.parse(input).text : undefined;
       return hostedAuth.within(request.headers.authorization, async (db,actor) => {
         const {rows:[member]} = await db.query(`SELECT m.engine,p.request_text_bytes FROM birbcrew_ts.members m
-          ${sending ? "JOIN" : "LEFT JOIN"} (${phoneProfilesSql}) p ON p.engine=m.engine AND p.name=m.profile
-          WHERE m.owner_id=$1 AND m.member_id=$2`,[actor.ownerId,memberId]);
+          ${sending ? "JOIN" : "LEFT JOIN"} (${phoneProfilesSql(3)}) p ON p.engine=m.engine AND p.name=m.profile
+          WHERE m.owner_id=$1 AND m.member_id=$2`,[actor.ownerId,memberId,await currentPolicyDigests()]);
         if (!member) throw new NativeApiError(404,"not_found");
         if (text !== undefined && Buffer.byteLength(text) > effectiveRequestTextBytes(member)) throw new NativeApiError(400,"invalid_input");
         const key = {ownerId:actor.ownerId,conversationId,requestId};
@@ -143,8 +144,8 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
       }
       if (path === "/v1/hosted-profiles" && request.method === "GET") {
         const { rows: registeredProfiles } = await db.query(`SELECT p.engine,p.name AS profile,b.provider,b.model
-          FROM (${phoneProfilesSql}) p LEFT JOIN birbcrew_ts.provider_models b ON b.owner_id=$1 AND b.profile=p.name
-          ORDER BY p.engine,p.name`,[actor.ownerId]);
+          FROM (${phoneProfilesSql(2)}) p LEFT JOIN birbcrew_ts.provider_models b ON b.owner_id=$1 AND b.profile=p.name
+          ORDER BY p.engine,p.name`,[actor.ownerId,await currentPolicyDigests()]);
         return {status:200,body:{registeredProfiles:registeredProfiles.map(({engine,profile,provider,model}) =>
           ({engine,profile,...(provider && {provider,model})}))}};
       }

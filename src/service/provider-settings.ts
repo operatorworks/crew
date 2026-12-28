@@ -21,10 +21,11 @@ export async function providerSettings(db: PoolClient, owner: string, request: I
   if (request.method === "GET" && path === "/v1/provider-settings") {
     const {rows: slots} = await db.query(`SELECT provider, revision, slot_id IS NULL AS disconnected
       FROM birbcrew_ts.provider_settings WHERE owner_id=$1 ORDER BY provider`, [owner]);
+    const templates = await providerTemplates();
     const {rows: models} = await db.query(`SELECT provider,template_id AS "templateId",
-      CASE WHEN status='ready' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) THEN 'unavailable'
-      ELSE status END AS status FROM birbcrew_ts.provider_models WHERE owner_id=$1 ORDER BY provider,template_id`, [owner]);
-    return {status:200,body:{templates:await providerTemplates(),slots,models}};
+      CASE WHEN NOT (policy_digest=ANY($2::text[])) THEN 'unavailable' WHEN status='ready' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) THEN 'unavailable'
+      ELSE status END AS status FROM birbcrew_ts.provider_models WHERE owner_id=$1 ORDER BY provider,template_id`, [owner,templates.map(t => t.policyDigest)]);
+    return {status:200,body:{templates,slots,models}};
   }
   const operation = /^\/v1\/provider-settings\/operations\/([^/]+)$/.exec(path);
   if (request.method === "GET" && operation) {

@@ -28,11 +28,9 @@ export async function issueRecoveryLaunch(db:PoolClient, member:Conversation, re
     FROM birbcrew_ts.provider_turn_launches l JOIN birbcrew_ts.provider_models b USING(profile,revision)
     JOIN birbcrew_ts.native_launches n USING(conversation_id,request_id,token)
     JOIN birbcrew_ts.turns t USING(conversation_id,request_id,token)
-    JOIN birbcrew_ts.profiles p ON p.name=b.profile AND p.engine=b.engine
     WHERE l.purpose='turn' AND l.consumed AND l.conversation_id=$1 AND l.request_id=$2 AND l.token=$3
       AND b.owner_id=$4 AND b.profile=$5 AND b.poller_id=$6 AND b.engine='claude'
       AND b.status='ready' AND b.lease_until>clock_timestamp() AND n.stopped AND NOT n.recovery_closed AND t.phase='uncertain'
-      AND (p.protected_tool='record_work_item' OR p.human_tool='choose_next_step')
     ON CONFLICT DO NOTHING RETURNING launch_id`,[member.conversationId,requestId,token,member.ownerId,member.profile,poller]);
   return ticket?.launch_id as string | undefined;
 }
@@ -55,8 +53,7 @@ export async function consumeTurnLaunch(store: MemberStore, launchId: string) {
       JOIN birbcrew_ts.turns t ON (t.conversation_id,t.request_id,t.token)=(l.conversation_id,l.request_id,l.token)
       WHERE l.launch_id=$1 AND NOT l.consumed AND l.expires_at>clock_timestamp()
       AND n.child_id IS NULL AND ((l.purpose='turn' AND t.phase='started' AND NOT n.stopped)
-        OR (l.purpose='recovery' AND b.engine='claude' AND n.stopped AND NOT n.recovery_closed AND t.phase='uncertain'
-          AND (p.protected_tool='record_work_item' OR p.human_tool='choose_next_step')))
+        OR (l.purpose='recovery' AND b.engine='claude' AND n.stopped AND NOT n.recovery_closed AND t.phase='uncertain'))
       AND b.status='ready' AND b.lease_until>clock_timestamp()
       AND (l.purpose='recovery' OR NOT EXISTS (SELECT FROM birbcrew_ts.native_stop_requests x
         WHERE (x.conversation_id,x.request_id,x.token)=(l.conversation_id,l.request_id,l.token)))
@@ -69,7 +66,7 @@ export async function consumeTurnLaunch(store: MemberStore, launchId: string) {
     if (!consumed.rowCount) return;
     const {ownerId,memberId,conversationId,profile,engine} = row;
     const identity = {member:{ownerId,memberId,conversationId,profile,engine},template,runId:row.requestId as string,promptDigest:row.promptDigest};
-    if (row.purpose === "recovery") return {...identity,recoveryTool:row.tool,secrets:{}};
+    if (row.purpose === "recovery") return {...identity,recovery:true,recoveryTool:row.tool ?? undefined,secrets:{}};
     const secrets = await scopedSecretFields(row,template.secretFields);
     return {...identity,secrets};
   });
