@@ -46,10 +46,13 @@ const input = JSON.parse(data);
 if (input.purpose === 'qualify') { process.stdout.write('qualified\\n'); process.exit(0); }
 if (!/^proof-[a-f0-9]{64}$/.test(input.secrets.apiKey) || Object.keys(input.secrets).length !== 1) process.exit(5);
 if (JSON.stringify([process.argv,process.env]).includes(input.secrets.apiKey)) process.exit(6);
+if (input.member && ['claude','codex'].includes(input.member.engine)) {
+  fs.writeFileSync('/state/native-fixture', input.member.conversationId,{flag:'wx',mode:0o600});
+}
 if (input.text === 'hold') { await new Promise(resolve => setTimeout(resolve,120000)); }
 
-const result = process.argv[1].includes('validator') ? 'validated' : JSON.stringify({
-    kind:'complete',text:'fixture reply',checkpoint:{version:1,engine:'pi',state:{}}});
+const result = process.argv[1].includes('validator') ? (input.template.id === 'denied' ? 'invalid_credential' : 'validated') : JSON.stringify({
+    kind:'complete',text:'fixture reply',checkpoint:{version:1,engine:input.member.engine,state:{}}});
 process.stdout.write(result+'\\n');
 """)
         image = run('docker','build','-q','-t',name,directory)
@@ -60,15 +63,19 @@ process.stdout.write(result+'\\n');
         cleanup.callback(run,'docker','rm','-f',postgres)
         wait_for(lambda: subprocess.run(['docker','exec',postgres,'pg_isready','-U','postgres'],
                                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0)
+        volume = run('docker','volume','create',name)
+        cleanup.callback(run,'docker','volume','rm',volume)
+        state = run('docker','volume','inspect','-f','{{.Mountpoint}}',volume)
+        run('docker','run','--rm','--network','none','-v',volume+':/state','python:3.13.12-slim-bookworm','chmod','0700','/state')
         launcher = Path('deploy/provider/validation-launcher.py').resolve()
-        run('docker','run','--rm','-d','--name',name,'--network=none',
+        run('docker','run','--rm','-d','--name',name,'--network=none','-v',state+':'+state,
             '-v','/usr/bin/docker:/usr/bin/docker:ro','-v','/var/run/docker.sock:/var/run/docker.sock',
             '-v',f'{launcher}:/launcher.py:ro','-v',f'{sockets}:/run/test','python:3.13.12-slim-bookworm',
             'python','-I','/launcher.py','--socket','/run/test/validation.sock','--installation',str(uuid.uuid4()),
             '--turn-socket','/run/test/turn.sock','--resolver-socket','/run/test/resolver.sock',
             '--supervisor-uid',str(os.getuid()),'--supervisor-gid',str(os.getgid()),
             '--controller-uid',str(os.getuid()),'--controller-gid',str(os.getgid()),
-            '--runner-network','none','--oci-image',image)
+            '--state-dir',state,'--runner-network','none','--oci-image',image)
         cleanup.callback(run,'docker','rm','-f',name)
         wait_for(lambda: (sockets/'validation.sock').exists())
         with socket.socket() as listener:
@@ -80,7 +87,7 @@ process.stdout.write(result+'\\n');
             wait_for(lambda: subprocess.run([temporal_cli,'operator','cluster','health','--address','127.0.0.1:'+port],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
             environment = {key:os.environ[key] for key in ('HOME','PATH','LANG') if key in os.environ}
-            subprocess.run(['node','--test','tests/proof/provider-managed.mts'], check=True, timeout=150, env={
+            subprocess.run(['node','--test','tests/proof/provider-managed.mts'], check=True, timeout=230, env={
                 **environment,'DD_TRACE_ENABLED':'false','PROOF_DIR':directory,'PROOF_POSTGRES':postgres,
                 'BIRBCREW_TEST_DATABASE_URL':'postgresql://postgres@'+run('docker','port',postgres,'5432/tcp')+'/postgres',
                 'BIRBCREW_TEMPORAL_ADDRESS':'127.0.0.1:'+port,'BIRBCREW_TEMPORAL_NAMESPACE':name})

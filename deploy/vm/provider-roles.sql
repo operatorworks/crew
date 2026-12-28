@@ -24,6 +24,8 @@ SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO %I,%I',c.oid::regcl
     FROM pg_class c WHERE c.relnamespace='birbcrew_ts'::regnamespace AND c.relkind='r'
       AND c.relname !~ '^(provider_|recovery_|installation_maintenance|schema_versions$)'
 \gexec
+GRANT SELECT ON birbcrew_ts.delegation_settlement TO :"writer", :"supervisor";
+GRANT SELECT, INSERT, UPDATE, DELETE ON birbcrew_ts.protected_calls TO :"writer", :"supervisor";
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA birbcrew_ts TO :"writer", :"supervisor";
 GRANT SELECT, UPDATE(singleton) ON birbcrew_ts.recovery_control,birbcrew_ts.installation_maintenance TO :"supervisor";
 GRANT USAGE ON SCHEMA birbcrew_ts TO :"writer", :"resolver";

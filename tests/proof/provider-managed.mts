@@ -6,6 +6,9 @@ import {randomUUID,randomBytes} from "node:crypto";
 import {execFileSync,spawn} from "node:child_process";
 import {once} from "node:events";
 import {mkdir,writeFile,open,readFile} from "node:fs/promises";
+import sharp from "sharp";
+import {dispatch} from "../../src/service/image-dispatcher.ts";
+import {hash} from "../../src/service/member-images.ts";
 import {conversationWorkflowId} from "../../src/service/queues.ts";
 import {setTimeout as delay} from "node:timers/promises";
 import {Client,Connection} from "@temporalio/client";
@@ -40,7 +43,10 @@ test("fresh provider save activates a leased poller and completes one isolated f
  const children:ReturnType<typeof spawn>[]=[];
  const config={...process.env,BIRBCREW_DATABASE_URL:pool.options.connectionString,CREW_PROVIDER_TEMPLATES:dir+"/templates",BIRBCREW_STATE_DIR:dir+"/state"};
  const policy={provider:"opencode-go",model:"glm-5.3-flash",id:"fixture",validation:{kind:"read_only"},secretFields:["apiKey"]};
- await writeFile(config.CREW_PROVIDER_TEMPLATES,JSON.stringify([policy]));
+ const alternatives=[["anthropic","claude","claude-fixture"],["openai","codex","gpt-fixture"],
+   ["cursor","cursor","cursor-fixture"],["opencode","opencode","vendor/fixture"]] as const;
+ await writeFile(config.CREW_PROVIDER_TEMPLATES,JSON.stringify([policy,{...policy,id:"denied",model:"denied"},...alternatives.map(([provider,,model])=>({
+   ...policy,provider,model,id:provider+"-fixture",...(provider==="openai" && {validation:{kind:"paid_probe",maxInputTokens:64,maxOutputTokens:16,deadlineMs:10000}})}))]));
  process.env.CREW_PROVIDER_TEMPLATES=config.CREW_PROVIDER_TEMPLATES;
  process.env.CREDENTIALS_DIRECTORY=dir;
  await writeFile(dir+"/crew-provider-key-v1",randomBytes(32),{mode:0o600});
@@ -65,7 +71,7 @@ test("fresh provider save activates a leased poller and completes one isolated f
  await mkdir(evidence,{mode:0o700});
  const secret="proof-"+randomBytes(32).toString("hex");
  const operationId=randomUUID();
- const save=await fetch(base+"/v1/provider-settings/opencode-go",{method:"PUT",headers:{authorization:header},body:JSON.stringify({expectedRevision:0,operationId,templateIds:["fixture"],secrets:{apiKey:secret}})});
+ const save=await fetch(base+"/v1/provider-settings/opencode-go",{method:"PUT",headers:{authorization:header},body:JSON.stringify({expectedRevision:0,operationId,templateIds:["fixture","denied"],secrets:{apiKey:secret}})});
  assert.equal(save.status,202);
  await writeFile(evidence+"/saved.json",await save.text());
  const rejected=await fetch(base+"/v1/provider-settings/opencode-go",{method:"PUT",headers:{authorization:header},body:JSON.stringify({unsupported:secret})});
@@ -88,10 +94,82 @@ test("fresh provider save activates a leased poller and completes one isolated f
  const req={ownerId,conversationId:conversation.conversationId,requestId:randomUUID(),text:"reply once"};
  assert.equal(await client.submit(req),"fixture reply");
  assert.equal((await pool.query("SELECT count(*)::int n FROM birbcrew_ts.provider_turn_launches WHERE consumed")).rows[0].n,1);
+ for(const [provider,engine] of alternatives) {
+   const response=await fetch(base+"/v1/provider-settings/"+provider,{method:"PUT",headers:{authorization:header},body:JSON.stringify({
+     expectedRevision:0,operationId:randomUUID(),templateIds:[provider+"-fixture"],secrets:{apiKey:secret}})});
+   assert.equal(response.status,202);
+   if(provider==="openai"){
+     const before=await (await fetch(base+"/v1/provider-settings",{headers:{authorization:header}})).json();
+     assert.equal(before.models.find((m:{templateId:string})=>m.templateId==="openai-fixture").status,"stored");
+     const terms=before.templates.find((item:{id:string})=>item.id==="openai-fixture");
+     const probe=()=>fetch(base+"/v1/provider-settings/openai/test",{method:"POST",headers:{authorization:header},
+       body:JSON.stringify({expectedRevision:1,operationId:randomUUID(),templateId:terms.id,policyDigest:terms.policyDigest})});
+     assert.equal((await probe()).status,202);
+     assert.equal((await probe()).status,409);
+   }
+   let choice;
+   for(let i=0;i<60&&!choice;i++){
+     const listing=await fetch(base+"/v1/hosted-profiles",{headers:{authorization:header}});
+     choice=(await listing.json()).registeredProfiles.find((entry:{provider:string})=>entry.provider===provider);
+     if(!choice)await delay(250);
+   }
+   assert.ok(choice,provider+" fixture became ready");
+   const created=await fetch(base+"/v1/members",{method:"POST",headers:{authorization:header},
+     body:JSON.stringify({engine,profile:choice.profile,requestId:randomUUID()})});
+   assert.equal(created.status,201);
+   const hosted=await created.json();
+   const turnPath=base+"/v1/members/"+hosted.memberId+"/conversations/"+randomUUID()+"/requests/"+randomUUID();
+   const sent=await fetch(turnPath,{method:"PUT",headers:{authorization:header},body:JSON.stringify({text:"one reply"})});
+   assert.equal(sent.status,202,provider+" send");
+   let receipt=await sent.json();
+   for(let i=0;i<80&&!receipt.reply;i++){
+     await delay(250);
+     receipt=await (await fetch(turnPath,{headers:{authorization:header}})).json();
+   }
+   assert.equal(receipt.reply,"fixture reply",provider+" completed");
+   const removed=await fetch(base+"/v1/provider-settings/"+provider,{method:"DELETE",headers:{
+     authorization:header,"if-match":"1","idempotency-key":randomUUID()}});
+   assert.equal(removed.status,202);
+   const readback=await (await fetch(turnPath,{headers:{authorization:header}})).json();
+   assert.equal(readback.reply,"fixture reply");
+ }
+ const settings=await (await fetch(base+"/v1/provider-settings",{headers:{authorization:header}})).json();
+ assert.equal(settings.models.find((m:{templateId:string})=>m.templateId==="denied").status,"invalid_credential");
+ const dimensions={width:96,height:64};
+ const actions={generate:{dimensions:[dimensions],defaults:dimensions,maxPromptBytes:200}};
+ await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('test',true,'{}',true)");
+ await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+   VALUES('test','fake','generic','Fixture','ready',$1,'rev',now())`,[actions]);
+ const imageList=await (await fetch(base+"/v1/image-models",{headers:{authorization:header}})).json();
+ const pictureMember=await fetch(base+"/v1/members",{method:"POST",headers:{authorization:header},
+   body:JSON.stringify({engine:"image",profile:imageList.models[0].profile,requestId:randomUUID()})});
+ assert.equal(pictureMember.status,201);
+ const imagePath=base+"/v1/members/"+(await pictureMember.json()).memberId+"/images";
+ const id=randomUUID();
+ assert.equal((await fetch(imagePath,{method:"POST",headers:{authorization:header},
+   body:JSON.stringify({id,prompt:"fixture",operation:"generate",settings:{},inputIds:[]})})).status,202);
+ const source={id:"test",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+   tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+ const installation=randomUUID(),png=await sharp({create:{...dimensions,channels:3,background:"red"}}).png().toBuffer();
+ let digest="";
+ const exchange:NonNullable<Parameters<typeof dispatch>[2]>=async (_source,method,path,_headers,bytes)=>{
+   if(path.endsWith("/result"))return png;
+
+   if(method==="PUT")digest=hash(bytes!);
+   return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,...(digest?{state:"succeeded",digest}:{state:"unknown"})}));
+ };
+ await dispatch(store,source,exchange);
+ await delay(1200);
+ await dispatch(store,source,exchange);
+ const content=await fetch(imagePath+"/"+id+"/content",{headers:{authorization:header}});
+ assert.equal(content.status,200);
+ assert.equal((await sharp(Buffer.from(await content.arrayBuffer())).metadata()).width,dimensions.width);
+ await pool.query("UPDATE birbcrew_ts.image_models SET seen_at=NULL");
+ assert.equal((await (await fetch(base+"/v1/hosted-profiles",{headers:{authorization:header}})).json()).registeredProfiles.length,1);
  const history=await temporal.workflow.getHandle(conversationWorkflowId(member.memberId,conversation.conversationId)).fetchHistory();
  await writeFile(evidence+"/temporal.json",JSON.stringify(history));
  const dump=execFileSync("docker",["exec",container,"pg_dump","-U","postgres","--data-only",
-   "--exclude-table-data=birbcrew_ts.provider_secrets",dbName],{maxBuffer:32*1024*1024});
+   "--exclude-table-data=birbcrew_ts.provider_secrets",dbName],{maxBuffer:32*1024*1024,stdio:["ignore","pipe","pipe"]});
  await writeFile(evidence+"/public-data.sql",dump);
  await writeFile(evidence+"/children.log",await readFile(dir+"/children.log"));
  await writeFile(evidence+"/staged.diff",execFileSync("git",["diff","--cached"],{maxBuffer:16*1024*1024}));

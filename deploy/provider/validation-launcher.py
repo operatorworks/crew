@@ -66,6 +66,10 @@ def pin_state(cfg, member, name):
         raise RuntimeError()
     identity = hashlib.sha256(json.dumps([member[key] for key in (
         'ownerId','memberId','conversationId','engine','profile')]).encode()).hexdigest()
+    for parent in root.parents:
+        info = parent.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError()
     fence = root / (identity+'.active')
     with fence.open('x') as marker:
         marker.write(name)
@@ -80,7 +84,7 @@ def pin_state(cfg, member, name):
     except BaseException:
         os.close(fd)
         raise
-    return fd, fence
+    return fd, fence, directory
 
 
 async def serve(cfg):
@@ -193,7 +197,12 @@ async def serve(cfg):
                     recovery = member.pop('purpose') == 'recovery'
                     if member['engine'] in {'codex','claude'}:
                         pinned = pin_state(cfg,member,name)
-                mount = '/proc/'+str(os.getpid())+'/fd/'+str(pinned[0]) if pinned else None
+                mount = None
+                if pinned:
+                    # The engine resolves binds in its host namespace. This
+                    # pathname has only root-controlled ancestors. Pin its inode
+                    # through teardown and verify identity before lifting the fence.
+                    mount = str(pinned[2])
                 proc = await asyncio.create_subprocess_exec(*invocation(cfg, name, True, mount, recovery),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, limit=5*1024*1024)
@@ -241,6 +250,8 @@ async def serve(cfg):
                         if proc.returncode != 0:
                             await command('systemctl','stop',name+'.service')
                 if pinned:
+                    if not os.path.samestat(os.fstat(pinned[0]),pinned[2].lstat()):
+                        raise RuntimeError()
                     pinned[1].unlink()
                 if result:
                     writer.write(result)
