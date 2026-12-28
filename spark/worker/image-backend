@@ -68,14 +68,17 @@ def describe(model):
                 or type(seed) is not int or not 0 <= seed < 2**32):
             return record
         # A missing qualification retains the adapter's single exercised seed.
-        seeds = qualification.get("seedRange", {"min": seed, "max": seed})
-        if (not isinstance(seeds, dict) or set(seeds) != {"min", "max"}
-                or any(type(value) is not int for value in seeds.values())
-                or not 0 <= seeds["min"] <= seed <= seeds["max"] < 2**32):
-            return record
+        def qualified_seeds(action):
+            seeds = qualification.get(action + "SeedRange", {"min": seed, "max": seed})
+            if (not isinstance(seeds, dict) or set(seeds) != {"min", "max"}
+                    or any(type(value) is not int for value in seeds.values())
+                    or not 0 <= seeds["min"] <= seed <= seeds["max"] < 2**32):
+                raise ValueError("invalid qualified seed range")
+            return seeds
+
         settings = {"width": size, "height": size, "steps": steps, "seed": seed}
         action = {"defaults": settings, "dimensions": [{"width": size, "height": size}],
-                  "steps": {"min": steps, "max": steps}, "seed": seeds,
+                  "steps": {"min": steps, "max": steps}, "seed": qualified_seeds("generate"),
                   "maxPromptBytes": 2048}
         actions = {"generate": action} if qualification.get("generate", True) else {}
         count = qualification.get("editInputs")
@@ -83,7 +86,7 @@ def describe(model):
             maximum = {"qwen-image-21": 10, "klein-4b": 4}.get(model, 0)
             if type(count) is not int or not 1 <= count <= maximum:
                 return record
-            actions["edit"] = {**action, "inputs": {"min": count, "max": count, "types": ["image/png"], "maxBytes": 8 << 20}}
+            actions["edit"] = {**action, "seed": qualified_seeds("edit"), "inputs": {"min": count, "max": count, "types": ["image/png"], "maxBytes": 8 << 20}}
         if not actions:
             return record
         return {"id": model, "label": model, "state": "ready", "actions": actions}

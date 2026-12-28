@@ -69,10 +69,10 @@ public actor NativeREST {
             return models
         }
     }
-    public func imageGenerations(member: String) async throws -> [Components.Schemas.GenerateImageResponse] {
+    public func imageGenerations(member: String, before: String? = nil) async throws -> [Components.Schemas.GenerateImageResponse] {
         try await perform { client in
-            let items = try await client.listImages(path: .init(memberId: member)).ok.body.json.generations
-            guard items.count <= 256, items.count.isMultiple(of: 4) else { throw CrewFailure.invalidResponse }
+            let items = try await client.listImages(path: .init(memberId: member), query: .init(before: before)).ok.body.json.generations
+            guard items.count <= 64, items.count.isMultiple(of: 4) else { throw CrewFailure.invalidResponse }
             for offset in stride(from: 0, to: items.count, by: 4) {
                 let group = items[offset..<offset + 4]
                 let ids = group.map(\.id)

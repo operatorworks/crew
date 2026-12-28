@@ -7932,6 +7932,8 @@ extension Components {
                         }
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/generate/seed`.
                         public var seed: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.SeedPayload?
+                        /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/generate/backendRandomness`.
+                        public var backendRandomness: Swift.Bool?
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/generate/maxPromptBytes`.
                         public var maxPromptBytes: Swift.Int
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/generate/inputs`.
@@ -8010,6 +8012,7 @@ extension Components {
                         ///   - defaults:
                         ///   - steps:
                         ///   - seed:
+                        ///   - backendRandomness:
                         ///   - maxPromptBytes:
                         ///   - inputs:
                         public init(
@@ -8017,6 +8020,7 @@ extension Components {
                             defaults: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.DefaultsPayload,
                             steps: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.StepsPayload? = nil,
                             seed: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.SeedPayload? = nil,
+                            backendRandomness: Swift.Bool? = nil,
                             maxPromptBytes: Swift.Int,
                             inputs: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.InputsPayload? = nil
                         ) {
@@ -8024,6 +8028,7 @@ extension Components {
                             self.defaults = defaults
                             self.steps = steps
                             self.seed = seed
+                            self.backendRandomness = backendRandomness
                             self.maxPromptBytes = maxPromptBytes
                             self.inputs = inputs
                         }
@@ -8032,6 +8037,7 @@ extension Components {
                             case defaults
                             case steps
                             case seed
+                            case backendRandomness
                             case maxPromptBytes
                             case inputs
                         }
@@ -8053,6 +8059,10 @@ extension Components {
                                 Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.GeneratePayload.SeedPayload.self,
                                 forKey: .seed
                             )
+                            self.backendRandomness = try container.decodeIfPresent(
+                                Swift.Bool.self,
+                                forKey: .backendRandomness
+                            )
                             self.maxPromptBytes = try container.decode(
                                 Swift.Int.self,
                                 forKey: .maxPromptBytes
@@ -8066,6 +8076,7 @@ extension Components {
                                 "defaults",
                                 "steps",
                                 "seed",
+                                "backendRandomness",
                                 "maxPromptBytes",
                                 "inputs"
                             ])
@@ -8259,6 +8270,8 @@ extension Components {
                         }
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/edit/seed`.
                         public var seed: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.SeedPayload?
+                        /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/edit/backendRandomness`.
+                        public var backendRandomness: Swift.Bool?
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/edit/maxPromptBytes`.
                         public var maxPromptBytes: Swift.Int
                         /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/actions/edit/inputs`.
@@ -8337,6 +8350,7 @@ extension Components {
                         ///   - defaults:
                         ///   - steps:
                         ///   - seed:
+                        ///   - backendRandomness:
                         ///   - maxPromptBytes:
                         ///   - inputs:
                         public init(
@@ -8344,6 +8358,7 @@ extension Components {
                             defaults: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.DefaultsPayload,
                             steps: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.StepsPayload? = nil,
                             seed: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.SeedPayload? = nil,
+                            backendRandomness: Swift.Bool? = nil,
                             maxPromptBytes: Swift.Int,
                             inputs: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.InputsPayload? = nil
                         ) {
@@ -8351,6 +8366,7 @@ extension Components {
                             self.defaults = defaults
                             self.steps = steps
                             self.seed = seed
+                            self.backendRandomness = backendRandomness
                             self.maxPromptBytes = maxPromptBytes
                             self.inputs = inputs
                         }
@@ -8359,6 +8375,7 @@ extension Components {
                             case defaults
                             case steps
                             case seed
+                            case backendRandomness
                             case maxPromptBytes
                             case inputs
                         }
@@ -8380,6 +8397,10 @@ extension Components {
                                 Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ActionsPayload.EditPayload.SeedPayload.self,
                                 forKey: .seed
                             )
+                            self.backendRandomness = try container.decodeIfPresent(
+                                Swift.Bool.self,
+                                forKey: .backendRandomness
+                            )
                             self.maxPromptBytes = try container.decode(
                                 Swift.Int.self,
                                 forKey: .maxPromptBytes
@@ -8393,6 +8414,7 @@ extension Components {
                                 "defaults",
                                 "steps",
                                 "seed",
+                                "backendRandomness",
                                 "maxPromptBytes",
                                 "inputs"
                             ])
@@ -8739,6 +8761,13 @@ extension Components {
             public var candidateIds: [Swift.String]
             /// - Remark: Generated from `#/components/schemas/generateImage_response/slot`.
             public var slot: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/repeatAction`.
+            @frozen public enum RepeatActionPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case generate = "generate"
+                case edit = "edit"
+            }
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/repeatAction`.
+            public var repeatAction: Components.Schemas.GenerateImageResponse.RepeatActionPayload?
             /// - Remark: Generated from `#/components/schemas/generateImage_response/thumbnail`.
             public var thumbnail: Swift.String?
             /// - Remark: Generated from `#/components/schemas/generateImage_response/summary`.
@@ -8831,6 +8860,7 @@ extension Components {
             ///   - batchId:
             ///   - candidateIds:
             ///   - slot:
+            ///   - repeatAction:
             ///   - thumbnail:
             ///   - summary:
             ///   - status:
@@ -8844,6 +8874,7 @@ extension Components {
                 batchId: Swift.String,
                 candidateIds: [Swift.String],
                 slot: Swift.Int,
+                repeatAction: Components.Schemas.GenerateImageResponse.RepeatActionPayload? = nil,
                 thumbnail: Swift.String? = nil,
                 summary: Swift.String? = nil,
                 status: Components.Schemas.GenerateImageResponse.StatusPayload,
@@ -8857,6 +8888,7 @@ extension Components {
                 self.batchId = batchId
                 self.candidateIds = candidateIds
                 self.slot = slot
+                self.repeatAction = repeatAction
                 self.thumbnail = thumbnail
                 self.summary = summary
                 self.status = status
@@ -8871,6 +8903,7 @@ extension Components {
                 case batchId
                 case candidateIds
                 case slot
+                case repeatAction
                 case thumbnail
                 case summary
                 case status
@@ -8900,6 +8933,10 @@ extension Components {
                 self.slot = try container.decode(
                     Swift.Int.self,
                     forKey: .slot
+                )
+                self.repeatAction = try container.decodeIfPresent(
+                    Components.Schemas.GenerateImageResponse.RepeatActionPayload.self,
+                    forKey: .repeatAction
                 )
                 self.thumbnail = try container.decodeIfPresent(
                     Swift.String.self,
@@ -8935,6 +8972,7 @@ extension Components {
                     "batchId",
                     "candidateIds",
                     "slot",
+                    "repeatAction",
                     "thumbnail",
                     "summary",
                     "status",

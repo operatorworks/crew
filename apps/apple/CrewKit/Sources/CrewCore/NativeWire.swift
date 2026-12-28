@@ -8,10 +8,10 @@ public enum NativeWire {
             guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CrewFailure.invalidResponse }
             switch operationID {
             case "generateImage", "imageStatus", "cancelImage", "deleteImage":
-                try require(["evidence", "bytes", "digest", "summary", "thumbnail"], in: root)
+                try require(["evidence", "bytes", "digest", "summary", "thumbnail", "repeatAction"], in: root)
             case "listImages":
                 guard let pictures = root["generations"] as? [[String: Any]] else { throw CrewFailure.invalidResponse }
-                for picture in pictures { try require(["evidence", "bytes", "digest", "summary", "thumbnail"], in: picture) }
+                for picture in pictures { try require(["evidence", "bytes", "digest", "summary", "thumbnail", "repeatAction"], in: picture) }
             case "notificationInbox": try require(["next"], in: root)
             case "pairDevice": try require(["revokedAt"], in: root)
             case "listDevices":

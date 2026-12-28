@@ -17,3 +17,9 @@ Supply `DATABASE_URL` and `CREW_IMAGE_SOURCES` to `npm run image-dispatcher`. Th
 `run` executes in a fresh private working directory. Read `request.json` for the model ID, action, prompt, resolved settings and ordered local input filenames. Emit one JSON line `{"event":"started"}` after acquiring execution capacity. Exit 75 without emitting this event when busy. After emitting the start event, exit 77 for a failed resource allocation. The operation receipt records `resource_exhausted`. Write a bounded PNG to `result.png` and exit zero on success. A backend owns its child and resident-engine cleanup.
 
 Run the CPU-only protocol tests with `python3 -BS -m unittest discover -s image-daemon`.
+
+### Candidate summaries
+
+The dispatcher reads the optional private JSON file named by `CREW_IMAGE_SUMMARY_ROUTE`. Configure it only after verifying an owner-authorized, independently served vision model on a dedicated accelerator. Supply its HTTPS `origin`, bearer `tokenFile`, allowed `owners`, exact `model` and loaded `revision`, and an `evidence` reference to the operator's qualification record. The accepted values for `provenance`, `modelClass`, `modality` and `resource` are respectively `abliterated`, `haiku`, `vision` and `dedicated`. The catalog at `/v1/models` and the response from `/v1/chat/completions` must attest the same revision. Configure no route when discovery or qualification is incomplete. Each picture remains available in its member gallery independently of caption inference.
+
+Recipe pins count towards the existing input-storage limits. Reroll needs the retained inputs. When all pictures in a batch are removed and 48 hours have passed since completion, the sweep releases the recipe and its input pins.

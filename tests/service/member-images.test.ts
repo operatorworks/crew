@@ -5,7 +5,7 @@ import test from "node:test";
 import sharp from "sharp";
 import {nativeDatabase,enrolled} from "./native-fixtures.ts";
 import {createDeviceGateway} from "../../src/service/device-api.ts";
-import {hash} from "../../src/service/member-images.ts";
+import {hash,candidateSeeds} from "../../src/service/member-images.ts";
 import {dispatch} from "../../src/service/image-dispatcher.ts";
 
 
@@ -27,7 +27,7 @@ test("paired image admission authenticates uploads, preserves retry identity and
   assert.deepEqual(await (await upload(key,same.header,png)).json(),receipt);
   assert.equal((await upload(key,same.header,Buffer.from("changed"))).status,409);
   await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('test',true,'{}',true)");
-  const actions={generate:{dimensions:[{width:96,height:64}],defaults:{width:96,height:64},maxPromptBytes:200}};
+  const actions={generate:{backendRandomness:true,dimensions:[{width:96,height:64}],defaults:{width:96,height:64},maxPromptBytes:200}};
   const {rows:[model]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
     VALUES('test','fake','generic','Fixture','ready',$1,'rev',now()) RETURNING profile`,[actions]);
   const create={engine:"image",displayName:"Pictures",requestId:randomUUID(),profile:model.profile};
@@ -40,6 +40,10 @@ test("paired image admission authenticates uploads, preserves retry identity and
   assert.equal((await post(history,body)).status,202);
   assert.equal((await post("members/"+second+"/images",body)).status,409);
   assert.equal((await call(history,b.header)).status,404);
+  const firstPage=await (await call(history,a.header)).json();
+  assert.equal(firstPage.generations.length,4);
+  assert.deepEqual((await (await call(history+"?before="+id,a.header)).json()).generations,[]);
+  assert.equal((await call(history+"?bad=1",a.header)).status,400);
   const source={id:"test",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
     tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
   let puts=0, digest="";
@@ -78,7 +82,7 @@ test("129th picture evicts only on successful commit and erased owners retain cr
   const {imageRoute,content}=await import("../../src/service/member-images.ts");
   const agents=new NativeAgents(store);
   const settings={width:64,height:96};
-  const actions={generate:{defaults:settings,dimensions:[settings],maxPromptBytes:512}};
+  const actions={generate:{backendRandomness:true,defaults:settings,dimensions:[settings],maxPromptBytes:512}};
   await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('one',true,'{}',true)");
   const {rows:[model]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
      VALUES('one','fake','fixture','Artist','ready',$1,'1',now()) RETURNING profile`,[actions]);
@@ -254,6 +258,53 @@ test("four slots replay together, reroll with new seeds and iterate using the se
   assert.equal(new Set(inputs.rows.map(r=>r.id)).size,1);
   for(const input of inputs.rows)assert.equal(hash(input.content),hash(png));
   await cancel(edit.id);
+  await pool.query("UPDATE birbcrew_ts.image_inputs SET expires_at=now()-interval '1 hour'");
+  const again={...edit,id:randomUUID()};
+  await post(again);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.image_inputs")).rows[0].n,1);
+  await cancel(again.id);
   await pool.query("UPDATE birbcrew_ts.image_models SET actions=$1",[{generate:{...action,seed:{min:11,max:11}}}]);
   await assert.rejects(post({...body,id:randomUUID()}));
+  const {summarizeNext}=await import("../../src/service/image-summaries.ts");
+  const {mkdtemp,writeFile,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const directory=await mkdtemp(join(tmpdir(),"crew-summary-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const tokenFile=join(directory,"token"),routeFile=join(directory,"route");
+  await writeFile(tokenFile,"fixture");
+  const route={origin:"https://fixture.invalid",owners:["fixture"],model:"fixture",revision:"verified-revision",
+    evidence:"fixture attestation",provenance:"abliterated",modelClass:"haiku",modality:"vision",resource:"dedicated",tokenFile};
+  let revision="other",calls=0;
+  t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
+    if(url.endsWith("/v1/models"))return Response.json({data:[{id:route.model,revision}]});
+    calls++;
+    const body=JSON.parse(String(init.body));
+    assert.equal(body.messages[1].content[0].text,"fixture");
+    assert.equal(body.messages[1].content[1].image_url.url,"data:image/png;base64,"+png.toString("base64"));
+    return Response.json({model:route.model,revision,choices:[{message:{content:"A red square fills the frame."}}]});
+  });
+  await summarizeNext(store,undefined);
+  await writeFile(routeFile,JSON.stringify({...route,modality:"text"}));
+  await assert.rejects(summarizeNext(store,routeFile));
+  await writeFile(routeFile,JSON.stringify(route));
+  await summarizeNext(store,routeFile);
+  assert.equal(calls,0);
+  revision=route.revision;
+  await summarizeNext(store,routeFile);
+  await summarizeNext(store,routeFile);
+  assert.equal(calls,1);
+  assert.equal((await slots(body.id))[2].summary,"A red square fills the frame.");
+  await store.transaction(db=>imageRoute(db,"fixture","DELETE",path+"/"+selected.request_id+"/content",undefined));
+  assert.equal((await slots(body.id))[2].summary,null);
+
+});
+
+
+test("reroll spends unused seeds first even in a narrow variation range",()=>{
+  for(const max of [4,5,6]){
+    const seeds=candidateSeeds({min:0,max},undefined,[0,1,2,3]);
+    assert.equal(new Set(seeds).size,4);
+    for(let value=4;value<=max;value++)assert.ok(seeds.includes(value));
+  }
 });

@@ -59,6 +59,6 @@ class WorkerTests(unittest.TestCase):
             (qualified / (model + ".json")).write_text(json.dumps(record))
             with patch.dict(describe.__globals__, {"verify_components": lambda *_: None}):
                 self.assertEqual(describe(model)["actions"]["generate"]["seed"], {"min": 42, "max": 42})
-                record["seedRange"] = {"min": 0, "max": 255}
+                record["generateSeedRange"] = {"min": 0, "max": 255}
                 (qualified / (model + ".json")).write_text(json.dumps(record))
-                self.assertEqual(describe(model)["actions"]["generate"]["seed"], record["seedRange"])
+                self.assertEqual(describe(model)["actions"]["generate"]["seed"], record["generateSeedRange"])

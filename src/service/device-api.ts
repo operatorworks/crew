@@ -62,7 +62,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
     const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
-    if((path.startsWith("/v1/image-") || path.includes("/images")) && raw!==path)throw new NativeApiError(404,"not_found");
+    if((path.startsWith("/v1/image-") || path.includes("/images")) && raw!==path && !(request.method==="GET" && /^\/v1\/members\/[a-f0-9-]{36}\/images$/.test(path)))throw new NativeApiError(404,"not_found");
     if(path==="/v1/image-inputs" && request.method==="POST")return json(response,201,await uploadImage(request,auth));
     const imageContent=/^\/v1\/members\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})\/content$/.exec(path);
     if(imageContent && request.method==="GET"){
@@ -113,7 +113,7 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
     }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
-      const image=await imageRoute(db,actor.ownerId,request.method,path,input);if(image)return image;
+      const image=await imageRoute(db,actor.ownerId,request.method,path,input,request.method==="GET" && path.endsWith("/images")?nativeQuery(url,["before"]).before:undefined);if(image)return image;
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
       if(path==="/v1/notifications" && request.method==="GET")return {status:200,body:await new JobNotifications().inbox(db,actor,nativeQuery(url,["before","limit"]))};
       if(path==="/v1/members" && request.method==="GET")return {status:200,body:await agents.list(db,actor,nativeQuery(url,["limit","after"]))};

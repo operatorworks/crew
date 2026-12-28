@@ -63,38 +63,63 @@ with open(os.environ['OP_SPARK_GPU_LOCK'],'r+b') as lease:
                     raise ValueError('invalid qualification input')
                 (spool/'input'/f'source{i}.png').write_bytes(image)
                 control['frames'].append({'length':len(image),'sha256':hashlib.sha256(image).hexdigest()})
-        (spool/'request.json').write_text(json.dumps(control))
-        started=time.monotonic()
-        with (evidence/'runner.log').open('wb') as log, subprocess.Popen([worker/'isolated-comfy'],
-            env={**os.environ,'OP_SPARK_MODEL':model,'OP_SPARK_SPOOL':path},stdout=log,stderr=log) as child:
-            try:
-                while child.poll() is None:
-                    if time.monotonic()-started>600:
-                        raise TimeoutError('runner deadline')
-                    lowest=min(lowest,memory()['MemAvailable'])
-                    time.sleep(.25)
-                if child.returncode:raise RuntimeError('runner failed')
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
         result='result.txt' if model=='qwen4-code' else 'result.png'
-        binary=(spool/result).read_bytes()
-        if not 0<len(binary)<=(8192 if model=='qwen4-code' else 8<<20):
-            raise ValueError('invalid runner result')
-        (evidence/result).write_bytes(binary)
-        opened=json.loads((spool/'opened.json').read_text())
-        projection={'model':model,'case':'cold-text' if model=='qwen4-code' else 'cold-generation',
-                    'outputSha256':hashlib.sha256(binary).hexdigest(),
-                    'openedSha256':[c['sha256'] for c in model_files if c['file'] in opened],
-                    'elapsedSeconds':round(time.monotonic()-started,3),'before':before,'after':memory(),
-                    'minimumAvailable':lowest,'bytes':len(binary)}
-        (evidence/'cold.json').write_text(json.dumps(projection))
+        hashes=set()
+        seeds=[None] if model=='qwen4-code' else range(control['seed'],control['seed']+8)
+        for seed in seeds:
+            case=evidence
+            if seed is not None:
+                control['seed']=seed
+                case=evidence/str(seed)
+                case.mkdir()
+                if not space_ok() or memory()['MemAvailable']<required:
+                    sys.exit('insufficient resources for variation qualification')
+            (spool/result).unlink(missing_ok=True)
+            (spool/'opened.json').unlink(missing_ok=True)
+            (spool/'request.json').write_text(json.dumps(control))
+            started=time.monotonic()
+            with (case/'runner.log').open('wb') as log, subprocess.Popen([worker/'isolated-comfy'],
+                env={**os.environ,'OP_SPARK_MODEL':model,'OP_SPARK_SPOOL':path},stdout=log,stderr=log) as child:
+                try:
+                    while child.poll() is None:
+                        if time.monotonic()-started>600:
+                            raise TimeoutError('runner deadline')
+                        lowest=min(lowest,memory()['MemAvailable'])
+                        time.sleep(.25)
+                    if child.returncode:raise RuntimeError('runner failed')
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+            binary=(spool/result).read_bytes()
+            if not 0<len(binary)<=(8192 if model=='qwen4-code' else 8<<20):
+                raise ValueError('invalid runner result')
+            (case/result).write_bytes(binary)
+            opened=json.loads((spool/'opened.json').read_text())
+            projection={'model':model,'case':'cold-text' if model=='qwen4-code' else 'cold-generation',
+                        'outputSha256':hashlib.sha256(binary).hexdigest(),
+                        'openedSha256':[c['sha256'] for c in model_files if c['file'] in opened],
+                        'elapsedSeconds':round(time.monotonic()-started,3),'before':before,'after':memory(),
+                        'minimumAvailable':lowest,'bytes':len(binary)}
+            (case/'cold.json').write_text(json.dumps(projection))
+            if seed is None:
+                hashes.add(projection['outputSha256'])
+            else:
+                # PNG metadata can change even when two seeds produce identical pixels.
+                pixel_digest=subprocess.check_output([
+                    'node','--input-type=module','-e',
+                    "import sharp from 'sharp'; import {createHash} from 'node:crypto';"
+                    "const pixels=await sharp(process.argv[1],{limitInputPixels:4194304}).ensureAlpha().raw().toBuffer();"
+                    "console.log(createHash('sha256').update(pixels).digest('hex'));",
+                    str(spool/result)],cwd=worker.parents[1],text=True).strip()
+                hashes.add(pixel_digest)
+        if len(hashes)!=len(seeds):
+            raise ValueError('variation qualification produced repeated outputs')
     if model != 'qwen4-code':
         qualified = root / 'qualified-images'
         qualified.mkdir(exist_ok=True, mode=0o700)
         path = qualified / (model + '.json')
-        record = {'manifest':model_files,'size':control['size'],'steps':control['steps'],'seed':control['seed']}
+        record = {'manifest':model_files,'size':control['size'],'steps':control['steps'],'seed':seeds[0]}
         if path.is_file():
             previous = json.loads(path.read_bytes())
             if all(record[key]==previous.get(key) for key in record):
@@ -102,8 +127,10 @@ with open(os.environ['OP_SPARK_GPU_LOCK'],'r+b') as lease:
         if args.input:
             record.setdefault('generate',False)
             record['editInputs']=len(args.input)
+            record['editSeedRange']={'min':seeds[0],'max':seeds[-1]}
         else:
             record['generate']=True
+            record['generateSeedRange']={'min':seeds[0],'max':seeds[-1]}
         with tempfile.NamedTemporaryFile(mode='w', dir=qualified, delete=False) as stream:
             json.dump(record,stream)
             stream.flush()

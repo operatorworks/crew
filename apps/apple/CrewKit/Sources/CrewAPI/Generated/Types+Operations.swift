@@ -679,6 +679,19 @@ public enum Operations {
                 }
             }
             public var path: Operations.ListImages.Input.Path
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/query/before`.
+                public var before: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - before:
+                public init(before: Swift.String? = nil) {
+                    self.before = before
+                }
+            }
+            public var query: Operations.ListImages.Input.Query
             /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/GET/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListImages.AcceptableContentType>]
@@ -695,12 +708,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.ListImages.Input.Path,
+                query: Operations.ListImages.Input.Query = .init(),
                 headers: Operations.ListImages.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }

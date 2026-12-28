@@ -43,6 +43,7 @@ private struct SelectedPhoto: Transferable {
 struct CrewImagesView: View {
     let workspace: CrewWorkspace
     @State private var models: [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] = []
+    @State private var pageStarts: [String] = []
     @State private var recent: [Components.Schemas.GenerateImageResponse] = []
     let member: Components.Schemas.Member
     @State private var prompt = ""
@@ -64,8 +65,22 @@ struct CrewImagesView: View {
 
     @State private var selected: Components.Schemas.GenerateImageResponse?
     @State private var change = ""
+    @State private var busy = false
+    private var generateVaries: Bool {
+        guard let action = profile?.actions.generate else { return false }
+        return supportsVariation(action.seed?.min, action.seed?.max, action.backendRandomness)
+    }
+    private var editVaries: Bool {
+        guard let action = profile?.actions.edit else { return false }
+        return supportsVariation(action.seed?.min, action.seed?.max, action.backendRandomness)
+    }
+    private func supportsVariation(_ min: Int?, _ max: Int?, _ random: Bool?) -> Bool {
+        if let min, let max { return max - min >= 3 }
+        return random == true
+    }
     @State private var pending = false
     private struct ActionControls {
+        let variation: Bool
         let sizes: [CGSize]
         let defaultSize: CGSize
         let steps: ClosedRange<Int>?
@@ -75,13 +90,13 @@ struct CrewImagesView: View {
     private var controls: ActionControls? {
         if sources.isEmpty {
             guard let action = profile?.actions.generate else { return nil }
-            return ActionControls(sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
+            return ActionControls(variation: generateVaries, sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
                 defaultSize: CGSize(width: action.defaults.width, height: action.defaults.height),
                 steps: action.steps.flatMap { bounds($0.min, $0.max) }, seed: action.seed.flatMap { bounds($0.min, $0.max) },
                 maxPromptBytes: action.maxPromptBytes)
         }
         guard let action = profile?.actions.edit else { return nil }
-        return ActionControls(sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
+        return ActionControls(variation: editVaries, sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
             defaultSize: CGSize(width: action.defaults.width, height: action.defaults.height),
             steps: action.steps.flatMap { bounds($0.min, $0.max) }, seed: action.seed.flatMap { bounds($0.min, $0.max) },
             maxPromptBytes: action.maxPromptBytes)
@@ -89,7 +104,7 @@ struct CrewImagesView: View {
     private func bounds(_ low: Int, _ high: Int) -> ClosedRange<Int>? { low <= high ? low...high : nil }
     private var sizes: [CGSize] { controls?.sizes ?? [] }
     private var settingsValid: Bool {
-        guard let controls, sizes.indices.contains(size) else { return false }
+        guard let controls, controls.variation, sizes.indices.contains(size) else { return false }
         func valid(_ text: String, _ range: ClosedRange<Int>?) -> Bool {
             guard let range, !text.isEmpty else { return true }
             return Int(text).map(range.contains) == true
@@ -133,17 +148,21 @@ struct CrewImagesView: View {
                         }
                     }
                 }
+                if controls?.variation == false { Text("This action has no qualified four-image variation settings.") }
                 if let notice { Text(verbatim: notice) }
                 if pending {
                     Button("Retry saved request") { Task { await recover() } }
                 }
                 Button(sources.isEmpty ? "Generate four" : "Edit into four") { Task { await submit() } }
-                    .disabled(!settingsValid || pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!settingsValid || pending || busy || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Section("Recent images") {
+                    if !pageStarts.isEmpty {
+                        Button("Newer batches") { pageStarts.removeLast(); recent = [] }
+                    }
                     ForEach(recent, id: \.id) { item in
                         if item.slot == 0 {
                             Button("Another four") { Task { await derived(item, iterate: false) } }
-                                .disabled(sending || pending || recent.contains { $0.status == .waiting || $0.status == .running })
+                                .disabled(sending || pending || busy || profile?.state != .ready || !(item.repeatAction == .edit ? editVaries : item.repeatAction == .generate && generateVaries))
                         }
                         Button {
                             Task {
@@ -163,13 +182,14 @@ struct CrewImagesView: View {
                             }
                         }.disabled(item.bytes == nil)
                         if item.bytes != nil {
-                            if let limits = profile?.actions.edit?.inputs, limits.min == 1,
+                            if let edit = profile?.actions.edit, let limits = edit.inputs, limits.min == 1,
+                               editVaries,
                                limits.types.contains(where: { $0.rawValue == "image/png" }), (item.bytes ?? 0) <= limits.maxBytes {
                                 Button("Iterate on candidate \(item.slot + 1)") { selected = item; change = "" }
                                 if selected?.id == item.id {
                                     TextField("Describe the change", text: $change, axis: .vertical)
                                     Button("Generate four variations") { Task { await derived(item, iterate: true) } }
-                                        .disabled(sending || pending || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        .disabled(sending || pending || busy || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                             } else { Text("This model cannot edit this picture.").font(.caption) }
                             Button("Delete picture", role: .destructive) { Task { do {
@@ -182,6 +202,9 @@ struct CrewImagesView: View {
                             } catch { notice = "Unable to confirm cancellation." } } }
                         }
                     }
+                }
+                if recent.count == 64, let last = recent.last {
+                    Button("Older batches") { pageStarts.append(last.batchId); recent = [] }
                 }
                 if let preview {
                     let image = Image(uiImage: preview)
@@ -217,14 +240,17 @@ struct CrewImagesView: View {
                 } catch { notice = "Unable to import these images." }
                 selection = []
             }
-            .task(id: member.memberId) {
-                recent = []; preview = nil; selected = nil
-                await recover()
+            .task { await recover() }
+            .task(id: pageStarts) {
                 while !Task.isCancelled {
                     do {
                         let rest = try workspace.imageConnection()
                         models = try await rest.imageModels()
-                        recent = try await rest.imageGenerations(member: member.memberId)
+                        let page = try await rest.imageGenerations(member: member.memberId, before: pageStarts.last)
+                        let newest = pageStarts.isEmpty ? page : try await rest.imageGenerations(member: member.memberId)
+                        try Task.checkCancellation()
+                        busy = newest.contains { $0.status == .waiting || $0.status == .running || $0.status == .cancelRequested }
+                        recent = page
                     } catch { notice = "Unable to refresh images." }
                     do { try await Task.sleep(for: .seconds(3)) } catch { break }
                 }
@@ -260,6 +286,8 @@ struct CrewImagesView: View {
             request.parentBatch = item.batchId
             request.selectedCandidate = iterate ? item.id : nil
             try await workspace.submitImage(member: member.memberId, request)
+            busy = true
+            pageStarts = []
             selected = nil
             notice = "Four candidates requested."
         } catch {
@@ -275,6 +303,8 @@ struct CrewImagesView: View {
         do {
             try await workspace.submitImage(member: member.memberId, .init(id: UUID().uuidString.lowercased(),
                 operation: sources.isEmpty ? .generate : .edit, prompt: prompt, settings: .init(width: Int(sizes[size].width), height: Int(sizes[size].height), steps: controls.steps == nil ? nil : Int(steps), seed: controls.seed == nil ? nil : Int(seed)), inputIds: []), images: sources.map(\.data))
+            busy = true
+            pageStarts = []
             notice = "Request accepted."
         } catch {
             if let saved = try? await workspace.savedImageDraft(member: member.memberId) { pending = saved.pending != false }

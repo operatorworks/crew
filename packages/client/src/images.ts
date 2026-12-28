@@ -12,7 +12,7 @@ export const effectiveImageSettings = dimensions.extend({
 export const imageAction = z.strictObject({
   dimensions: z.array(dimensions).min(1).max(64),
   defaults: effectiveImageSettings,
-  steps: bounds.optional(), seed: bounds.optional(),
+  steps: bounds.optional(), seed: bounds.optional(), backendRandomness: z.boolean().optional(),
   maxPromptBytes: z.number().int().min(1).max(65536),
   inputs: z.strictObject({
     min: z.number().int().positive(), max: z.number().int().max(10),
@@ -46,7 +46,7 @@ export const imageRequest = z.strictObject({
   return !body.parentBatch && !body.selectedCandidate;
 });
 export const imageStatus = z.strictObject({
-  id: uuid, memberId: uuid, batchId: uuid, candidateIds: z.array(uuid).length(4), slot: z.number().int().min(0).max(3), thumbnail: z.string().nullable(), summary: z.string().max(120).nullable(), status: z.enum(["waiting","running","cancel_requested","cancelled","succeeded","failed","indeterminate"]),
+  id: uuid, memberId: uuid, batchId: uuid, candidateIds: z.array(uuid).length(4), slot: z.number().int().min(0).max(3), repeatAction: z.enum(["generate","edit"]).nullable(), thumbnail: z.string().nullable(), summary: z.string().max(120).nullable(), status: z.enum(["waiting","running","cancel_requested","cancelled","succeeded","failed","indeterminate"]),
   settings: effectiveImageSettings, evidence: z.string().nullable(), digest: digest.nullable(), bytes: z.number().int().nullable(),
 });
 const history = "/v1/members/{memberId}/images";
@@ -55,7 +55,7 @@ export const imageRoutes = {
   listImageModels: {method:"GET",path:"/v1/image-models",response:z.strictObject({models:z.array(imageModel)}),statuses:[200],command:false,native:true},
   uploadImage: {method:"POST",path:"/v1/image-inputs",response:z.strictObject({id:uuid,digest,expiresAt:z.iso.datetime()}),statuses:[201],command:true,native:true},
   generateImage: {method:"POST",path:history,body:imageRequest,response:imageStatus,statuses:[202],command:true,native:true},
-  listImages: {method:"GET",path:history,response:z.strictObject({generations:z.array(imageStatus)}),statuses:[200],command:false,native:true},
+  listImages: {method:"GET",path:history,query:z.strictObject({before:uuid.optional()}),response:z.strictObject({generations:z.array(imageStatus)}),statuses:[200],command:false,native:true},
   imageStatus: {method:"GET",path:operation,response:imageStatus,statuses:[200],command:false,native:true},
   imageContent: {method:"GET",path:operation+"/content",response:z.string(),statuses:[200],command:false,native:true},
   cancelImage: {method:"POST",path:operation+"/cancel-batch",body:z.strictObject({}),response:imageStatus,statuses:[200],command:true,native:true},

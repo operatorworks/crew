@@ -126,10 +126,12 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)`.
     public func listImages(
         path: Operations.ListImages.Input.Path,
+        query: Operations.ListImages.Input.Query = .init(),
         headers: Operations.ListImages.Input.Headers = .init()
     ) async throws -> Operations.ListImages.Output {
         try await listImages(Operations.ListImages.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
