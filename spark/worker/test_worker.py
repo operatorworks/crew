@@ -65,8 +65,8 @@ class WorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             spool = Path(directory)
             log = spool / 'backend.log'
-            log.write_bytes(b'Traceback (most recent call last):\n  File "backend.py"\n'
-                            b'RuntimeError: CUDA_ERROR_OUT_OF_MEMORY from cuDevicePrimaryCtxRetain\n')
+            from test_phases import TRACE
+            log.write_bytes(TRACE)
             self.assertTrue(comfy_failure(log))
             with log.open('ab') as stream:
                 stream.write(b'ValueError: unrelated failure\n')
@@ -74,6 +74,12 @@ class WorkerTests(unittest.TestCase):
             publish(spool, 'comfy_startup')
             self.assertTrue(classified(spool, 'comfy_startup'))
             self.assertFalse(classified(spool, 'flux_context'))
+            evidence = spool / 'context.failure'
+            encoded = evidence.read_bytes()
+            for malformed in (b'', b'{}', encoded + b' ', encoded * 8):
+                evidence.write_bytes(malformed)
+                self.assertFalse(classified(spool, 'comfy_startup'))
+            evidence.write_bytes(encoded)
             (spool / 'submitted').touch()
             self.assertFalse(classified(spool, 'comfy_startup'))
 
@@ -83,7 +89,7 @@ class WorkerTests(unittest.TestCase):
         import io
         from context_failure import publish
         from subprocess import CompletedProcess
-        for failures, expected in [(1, 0), (4, 0), (5, 77), ('workload', 77), ('other', 1)]:
+        for failures, expected in [(1, 0), (4, 0), (5, 77), ('workload', 77), ('other', 1), ('timeout', 77)]:
             with self.subTest(failures=failures), tempfile.TemporaryDirectory() as directory:
                 job = Path(directory)
                 lock = job / 'lock'
@@ -112,7 +118,7 @@ class WorkerTests(unittest.TestCase):
                         stdout.write(b'out of memory')
                     elif failures == 'other':
                         return CompletedProcess(argv, 75)
-                    elif len(calls) <= failures:
+                    elif failures == 'timeout' or (failures == 4 and sum(waits) < 197) or len(calls) <= failures:
                         publish(spool, 'comfy_startup')
                         stdout.write(b'out of memory')
                     else:
@@ -130,12 +136,43 @@ class WorkerTests(unittest.TestCase):
                     with patch.dict(run.__globals__, describe=lambda _: descriptor), \
                             patch.object(Path, 'cwd', return_value=job), \
                             patch('resources.headroom', return_value=True), patch('resources.space_ok', return_value=True), \
-                            patch('time.sleep', backoff), patch('subprocess.run', child), \
+                            patch('time.sleep', backoff), patch('time.monotonic', lambda: sum(waits) * (55 if failures == 'timeout' else 1)), patch('subprocess.run', child), \
                             contextlib.redirect_stdout(io.StringIO()) as events:
                         self.assertEqual(run(), expected)
                 self.assertEqual(events.getvalue().splitlines(), ['{"event":"started"}'])
-                self.assertEqual(waits, [5, 20, 60, 120][:min(failures, 4)] if type(failures) is int else [])
+                self.assertEqual(waits, [5, 20, 60, 120][:min(failures, 4)] if type(failures) is int else [5] if failures == 'timeout' else [])
                 self.assertEqual((job/'qualified-images/klein-4b.fault').exists(), failures == 'workload')
                 self.assertEqual((job/'request.json').read_text(), raw)
                 self.assertEqual((job/'result.png').exists(), expected == 0)
                 self.assertTrue(all(not path.exists() for path in calls))
+
+    def test_recovery_admission_expires_before_late_reacquisition(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            job = Path(directory)
+            lock = job / 'lock'
+            lock.touch()
+            settings = dict(width=512, height=512, steps=8, seed=42)
+            request = dict(model='flux1-dev', action='generate', settings=settings, inputs=[], prompt='fixture')
+            (job/'request.json').write_text(json.dumps(request))
+            action = dict(defaults=settings, maxPromptBytes=2048)
+            descriptor = dict(state='ready', actions=dict(generate=action))
+            now = 0
+            with patch.dict(os.environ, OP_SPARK_GPU_LOCK=str(lock), OP_MODEL_ROOT=directory,
+                            OP_SPARK_STATE=directory), lock.open('rb') as contender:
+                def sleep(seconds):
+                    nonlocal now
+                    if now == 0:
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    now += seconds
+                    if now == 270:
+                        fcntl.flock(contender, fcntl.LOCK_UN)
+                run = runpy.run_path(str(HERE/'image-backend'))['run']
+                from unittest.mock import Mock
+                launch = Mock(return_value='context')
+                with patch.dict(run.__globals__, describe=lambda _: descriptor, launch=launch), \
+                        patch('resources.headroom', return_value=True), patch('resources.space_ok',return_value=True), \
+                        patch('time.monotonic',lambda: now),patch('time.sleep',sleep),patch.object(Path,'cwd',return_value=job):
+                    self.assertEqual(run(),1)
+                self.assertEqual(launch.call_count,1)
+                self.assertEqual(now,270)
