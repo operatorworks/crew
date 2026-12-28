@@ -37,11 +37,16 @@ export const imageModel = z.strictObject({
   state: z.enum(["ready","preparing","unavailable","offline"]), reason: z.string().nullable(), actions: imageActions,
 });
 export const imageRequest = z.strictObject({
-  id: uuid, operation: z.enum(["generate","edit"]), prompt: z.string().trim().min(1).max(65536),
+  id: uuid, parentBatch: uuid.optional(), selectedCandidate: uuid.optional(), operation: z.enum(["generate","edit","repeat","iterate"]), prompt: z.string().trim().max(65536),
   settings: effectiveImageSettings.partial(), inputIds: z.array(uuid).max(10),
+}).refine(body=>{
+  if(body.operation==="repeat")return !!body.parentBatch && !body.selectedCandidate && !body.prompt && !body.inputIds.length && !Object.keys(body.settings).length;
+  if(!body.prompt)return false;
+  if(body.operation==="iterate")return !!body.parentBatch && !!body.selectedCandidate && !body.inputIds.length;
+  return !body.parentBatch && !body.selectedCandidate;
 });
 export const imageStatus = z.strictObject({
-  id: uuid, memberId: uuid, status: z.enum(["waiting","running","cancel_requested","cancelled","succeeded","failed","indeterminate"]),
+  id: uuid, memberId: uuid, batchId: uuid, candidateIds: z.array(uuid).length(4), slot: z.number().int().min(0).max(3), thumbnail: z.string().nullable(), summary: z.string().max(120).nullable(), status: z.enum(["waiting","running","cancel_requested","cancelled","succeeded","failed","indeterminate"]),
   settings: effectiveImageSettings, evidence: z.string().nullable(), digest: digest.nullable(), bytes: z.number().int().nullable(),
 });
 const history = "/v1/members/{memberId}/images";
@@ -53,6 +58,6 @@ export const imageRoutes = {
   listImages: {method:"GET",path:history,response:z.strictObject({generations:z.array(imageStatus)}),statuses:[200],command:false,native:true},
   imageStatus: {method:"GET",path:operation,response:imageStatus,statuses:[200],command:false,native:true},
   imageContent: {method:"GET",path:operation+"/content",response:z.string(),statuses:[200],command:false,native:true},
-  cancelImage: {method:"POST",path:operation+"/cancel",body:z.strictObject({}),response:imageStatus,statuses:[200],command:true,native:true},
+  cancelImage: {method:"POST",path:operation+"/cancel-batch",body:z.strictObject({}),response:imageStatus,statuses:[200],command:true,native:true},
   deleteImage: {method:"DELETE",path:operation+"/content",response:imageStatus,statuses:[200],command:true,native:true},
 } as const;

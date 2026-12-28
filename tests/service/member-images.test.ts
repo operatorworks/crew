@@ -87,9 +87,9 @@ test("129th picture evicts only on successful commit and erased owners retain cr
   const history="/v1/members/"+member.memberId+"/images";
   const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
   const seeds=Array.from({length:128},()=>randomUUID());
-  await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,
+  await pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,
     revision,action,settings,state,content,digest,reserved,created_at,finished_at)
-    SELECT $1,$2,id,'old','one','fake','fixture','1','generate',$3,'succeeded',$4,$5,0,
+    SELECT ARRAY[id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],id,0,$1,$2,id,'old','one','fake','fixture','1','generate',$3,'succeeded',$4,$5,0,
     now()-interval '5 days'+i*interval '1 second',now()-interval '5 days'+i*interval '1 second'
     FROM unnest($6::uuid[]) WITH ORDINALITY AS p(id,i)`,[actor.ownerId,member.memberId,settings,png,hash(png),seeds]);
   const first=()=>store.transaction(db=>content(db,actor.ownerId,member.memberId,seeds[0]));
@@ -110,7 +110,10 @@ test("129th picture evicts only on successful commit and erased owners retain cr
     await dispatch(store,source,send);
     await pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now() WHERE request_id=$1",[body.id]);
     await dispatch(store,source,send);
-    if(state==="failed")assert.deepEqual(await first(),png);
+    if(state==="failed"){
+      assert.deepEqual(await first(),png);
+      await store.transaction(db=>imageRoute(db,actor.ownerId,"POST",history+"/"+body.id+"/cancel-batch",{}));
+    }
   }
   await assert.rejects(first());
   assert.equal((await pool.query("SELECT count(content)::int AS n FROM birbcrew_ts.image_operations")).rows[0].n,128);
@@ -132,18 +135,18 @@ test("success reserves free global bytes owed to another owner's pending picture
     const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
       VALUES($1,gen_random_uuid(),'image',$2) RETURNING member_id`,[owner,binding.profile]);
     if(owner==="other" || owner==="rendering"){
-      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,execution_id,submitted_digest,
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,execution_id,submitted_digest,
         source_id,backend_id,model_id,revision,action,settings,state,execution_digest,installation,generation,send_intent)
-        VALUES($1,$2,gen_random_uuid(),$3,'fixture','machine','fake','fixture','1','generate',$4,'waiting',$5,$6,1,$7)`,
+        VALUES(ARRAY[$3::uuid,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],$3,0,$1,$2,$3,$3,'fixture','machine','fake','fixture','1','generate',$4,'waiting',$5,$6,1,$7)`,
         [owner,m.member_id,owner==="rendering"?execution:randomUUID(),settings,digest,installation,owner==="rendering"?new Date():null]);
     }
     if(owner!=="other"){
       // Populate 1 GiB minus the 8 MiB already promised to 'other'. A new result
       // must evict from 'rendering' before it can consume any of that free space.
-      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,submitted_digest,source_id,backend_id,
         model_id,revision,action,settings,state,content,digest,reserved,finished_at)
-        SELECT $1,$2,gen_random_uuid(),'old','machine','fake','fixture','1','generate',$3,'succeeded',
-          convert_to(repeat('p',8388608),'UTF8'),'fixture',0,now() FROM generate_series(1,$4::int)`,[owner,m.member_id,settings,owner==="rendering"?27:25]);
+        SELECT ARRAY[id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],id,0,$1,$2,id,'old','machine','fake','fixture','1','generate',$3,'succeeded',
+          convert_to(repeat('p',8388608),'UTF8'),'fixture',0,now() FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,$4::int)) fixtures`,[owner,m.member_id,settings,owner==="rendering"?27:25]);
     }
   }
   const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
@@ -208,4 +211,49 @@ test("registered hosted profiles remain selectable beside image bindings on a pa
     await server.stopped();
     await fixture.stop();
   }
+});
+
+test("four slots replay together, reroll with new seeds and iterate using the selected pixels",async t=>{
+  const {store,pool}=await nativeDatabase(t);
+  const {imageRoute}=await import("../../src/service/member-images.ts");
+  const settings={width:64,height:64},action={defaults:{...settings,seed:11},seed:{min:0,max:20},dimensions:[settings],maxPromptBytes:512};
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('fixture',true,'{}',true)");
+  const {rows:[model]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+    VALUES('fixture','backend','model','Test','ready',$1,'1',now()) RETURNING profile`,
+    [{generate:action,edit:{...action,inputs:{min:1,max:1,types:["image/png"],maxBytes:8192}}}]);
+  const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+    VALUES('fixture',gen_random_uuid(),'image',$1) RETURNING member_id`,[model.profile]);
+  const path="/v1/members/"+m.member_id+"/images";
+  const post=(body:unknown)=>store.transaction(db=>imageRoute(db,"fixture","POST",path,body));
+  const cancel=(id:string)=>store.transaction(db=>imageRoute(db,"fixture","POST",path+"/"+id+"/cancel-batch",{}));
+  const body={id:randomUUID(),operation:"generate",settings:{seed:11},inputIds:[],prompt:"fixture"};
+  const [a,b]=await Promise.all([post(body),post(body)]);
+  assert.deepEqual(a,b);
+  const slots=async(id:string)=>(await pool.query("SELECT * FROM birbcrew_ts.image_operations WHERE batch_id=$1 ORDER BY slot",[id])).rows;
+  const first=await slots(body.id);
+  assert.deepEqual(first.map(s=>s.slot),[0,1,2,3]);
+  assert.deepEqual(first.map(s=>s.request_id),first[0].candidate_ids);
+  assert.equal(first[0].settings.seed,11);
+  await assert.rejects(post({...body,prompt:"different"}));
+  await assert.rejects(post({...body,id:randomUUID()}));
+  const selected=first[2], png=await sharp({create:{...settings,channels:3,background:"red"}}).png().toBuffer();
+  await pool.query("UPDATE birbcrew_ts.image_operations SET state='succeeded',content=$2,digest=$3,reserved=0,finished_at=now() WHERE request_id=$1",
+    [selected.request_id,png,hash(png)]);
+  await cancel(body.id);
+  const repeat={...body,id:randomUUID(),operation:"repeat",parentBatch:body.id,settings:{},prompt:""};
+  await post(repeat);
+  const second=await slots(repeat.id);
+  assert.equal(new Set([...first,...second].map(s=>s.settings.seed)).size,8);
+  assert.equal(new Set([...first,...second].map(s=>s.request_id)).size,8);
+  await cancel(repeat.id);
+  const edit={...repeat,id:randomUUID(),operation:"iterate",selectedCandidate:selected.request_id,prompt:"fixture change"};
+  await post(edit);
+  const inputs=await pool.query(`SELECT i.id,i.digest,i.content FROM birbcrew_ts.image_operations c JOIN birbcrew_ts.image_pins p USING(owner_id,request_id)
+    JOIN birbcrew_ts.image_inputs i ON (p.owner_id,p.input_id)=(i.owner_id,i.id) WHERE c.batch_id=$1`,[edit.id]);
+  assert.equal(inputs.rowCount,4);
+  assert.equal(new Set(inputs.rows.map(r=>r.id)).size,1);
+  for(const input of inputs.rows)assert.equal(hash(input.content),hash(png));
+  await cancel(edit.id);
+  await pool.query("UPDATE birbcrew_ts.image_models SET actions=$1",[{generate:{...action,seed:{min:11,max:11}}}]);
+  await assert.rejects(post({...body,id:randomUUID()}));
 });

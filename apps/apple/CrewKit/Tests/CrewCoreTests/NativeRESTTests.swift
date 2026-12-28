@@ -578,7 +578,7 @@ private actor StorageGate {
 @Test func contentDownloadRejectsMislabeledAndTruncatedBodiesAndOwnedExpiry() async throws {
     let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
     let result = Components.Schemas.GenerateImageResponse(id: UUID().uuidString.lowercased(), memberId: UUID().uuidString.lowercased(),
-        status: .succeeded, settings: .init(width: 96, height: 64, steps: 8, seed: 42), evidence: "result_verified", digest: credentialHash, bytes: 80)
+        batchId: UUID().uuidString.lowercased(), candidateIds: (0..<4).map { _ in UUID().uuidString.lowercased() }, slot: 0, thumbnail: nil, summary: nil, status: .succeeded, settings: .init(width: 96, height: 64, steps: 8, seed: 42), evidence: "result_verified", digest: credentialHash, bytes: 80)
     for media in ["image/png", "application/json"] {
         let rest = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { call in
             #expect(call.operation == "imageContent")

@@ -8571,10 +8571,16 @@ extension Components {
         public struct GenerateImageBody: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/generateImage_body/id`.
             public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/parentBatch`.
+            public var parentBatch: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/selectedCandidate`.
+            public var selectedCandidate: Swift.String?
             /// - Remark: Generated from `#/components/schemas/generateImage_body/operation`.
             @frozen public enum OperationPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case generate = "generate"
                 case edit = "edit"
+                case _repeat = "repeat"
+                case iterate = "iterate"
             }
             /// - Remark: Generated from `#/components/schemas/generateImage_body/operation`.
             public var operation: Components.Schemas.GenerateImageBody.OperationPayload
@@ -8648,18 +8654,24 @@ extension Components {
             ///
             /// - Parameters:
             ///   - id:
+            ///   - parentBatch:
+            ///   - selectedCandidate:
             ///   - operation:
             ///   - prompt:
             ///   - settings:
             ///   - inputIds:
             public init(
                 id: Swift.String,
+                parentBatch: Swift.String? = nil,
+                selectedCandidate: Swift.String? = nil,
                 operation: Components.Schemas.GenerateImageBody.OperationPayload,
                 prompt: Swift.String,
                 settings: Components.Schemas.GenerateImageBody.SettingsPayload,
                 inputIds: [Swift.String]
             ) {
                 self.id = id
+                self.parentBatch = parentBatch
+                self.selectedCandidate = selectedCandidate
                 self.operation = operation
                 self.prompt = prompt
                 self.settings = settings
@@ -8667,6 +8679,8 @@ extension Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case id
+                case parentBatch
+                case selectedCandidate
                 case operation
                 case prompt
                 case settings
@@ -8677,6 +8691,14 @@ extension Components {
                 self.id = try container.decode(
                     Swift.String.self,
                     forKey: .id
+                )
+                self.parentBatch = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .parentBatch
+                )
+                self.selectedCandidate = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .selectedCandidate
                 )
                 self.operation = try container.decode(
                     Components.Schemas.GenerateImageBody.OperationPayload.self,
@@ -8696,6 +8718,8 @@ extension Components {
                 )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "id",
+                    "parentBatch",
+                    "selectedCandidate",
                     "operation",
                     "prompt",
                     "settings",
@@ -8709,6 +8733,16 @@ extension Components {
             public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/generateImage_response/memberId`.
             public var memberId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/batchId`.
+            public var batchId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/candidateIds`.
+            public var candidateIds: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/slot`.
+            public var slot: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/thumbnail`.
+            public var thumbnail: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/summary`.
+            public var summary: Swift.String?
             /// - Remark: Generated from `#/components/schemas/generateImage_response/status`.
             @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case waiting = "waiting"
@@ -8794,6 +8828,11 @@ extension Components {
             /// - Parameters:
             ///   - id:
             ///   - memberId:
+            ///   - batchId:
+            ///   - candidateIds:
+            ///   - slot:
+            ///   - thumbnail:
+            ///   - summary:
             ///   - status:
             ///   - settings:
             ///   - evidence:
@@ -8802,6 +8841,11 @@ extension Components {
             public init(
                 id: Swift.String,
                 memberId: Swift.String,
+                batchId: Swift.String,
+                candidateIds: [Swift.String],
+                slot: Swift.Int,
+                thumbnail: Swift.String? = nil,
+                summary: Swift.String? = nil,
                 status: Components.Schemas.GenerateImageResponse.StatusPayload,
                 settings: Components.Schemas.GenerateImageResponse.SettingsPayload,
                 evidence: Swift.String? = nil,
@@ -8810,6 +8854,11 @@ extension Components {
             ) {
                 self.id = id
                 self.memberId = memberId
+                self.batchId = batchId
+                self.candidateIds = candidateIds
+                self.slot = slot
+                self.thumbnail = thumbnail
+                self.summary = summary
                 self.status = status
                 self.settings = settings
                 self.evidence = evidence
@@ -8819,6 +8868,11 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case id
                 case memberId
+                case batchId
+                case candidateIds
+                case slot
+                case thumbnail
+                case summary
                 case status
                 case settings
                 case evidence
@@ -8834,6 +8888,26 @@ extension Components {
                 self.memberId = try container.decode(
                     Swift.String.self,
                     forKey: .memberId
+                )
+                self.batchId = try container.decode(
+                    Swift.String.self,
+                    forKey: .batchId
+                )
+                self.candidateIds = try container.decode(
+                    [Swift.String].self,
+                    forKey: .candidateIds
+                )
+                self.slot = try container.decode(
+                    Swift.Int.self,
+                    forKey: .slot
+                )
+                self.thumbnail = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .thumbnail
+                )
+                self.summary = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .summary
                 )
                 self.status = try container.decode(
                     Components.Schemas.GenerateImageResponse.StatusPayload.self,
@@ -8858,6 +8932,11 @@ extension Components {
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "id",
                     "memberId",
+                    "batchId",
+                    "candidateIds",
+                    "slot",
+                    "thumbnail",
+                    "summary",
                     "status",
                     "settings",
                     "evidence",

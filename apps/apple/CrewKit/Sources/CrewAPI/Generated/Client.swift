@@ -1872,15 +1872,15 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel-batch`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)`.
     public func cancelImage(_ input: Operations.CancelImage.Input) async throws -> Operations.CancelImage.Output {
         try await client.send(
             input: input,
             forOperation: Operations.CancelImage.id,
             serializer: { input in
                 let path = try converter.renderedPath(
-                    template: "/v1/members/{}/images/{}/cancel",
+                    template: "/v1/members/{}/images/{}/cancel-batch",
                     parameters: [
                         input.path.memberId,
                         input.path.generationId

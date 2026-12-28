@@ -67,9 +67,15 @@ def describe(model):
                 or type(steps) is not int or not 1 <= steps <= (8 if model == "z-image-turbo" else 100)
                 or type(seed) is not int or not 0 <= seed < 2**32):
             return record
+        # A missing qualification retains the adapter's single exercised seed.
+        seeds = qualification.get("seedRange", {"min": seed, "max": seed})
+        if (not isinstance(seeds, dict) or set(seeds) != {"min", "max"}
+                or any(type(value) is not int for value in seeds.values())
+                or not 0 <= seeds["min"] <= seed <= seeds["max"] < 2**32):
+            return record
         settings = {"width": size, "height": size, "steps": steps, "seed": seed}
         action = {"defaults": settings, "dimensions": [{"width": size, "height": size}],
-                  "steps": {"min": steps, "max": steps}, "seed": {"min": seed, "max": seed},
+                  "steps": {"min": steps, "max": steps}, "seed": seeds,
                   "maxPromptBytes": 2048}
         actions = {"generate": action} if qualification.get("generate", True) else {}
         count = qualification.get("editInputs")
@@ -106,7 +112,10 @@ def run():
         if descriptor["state"] != "ready":
             raise ValueError("model unavailable")
         action = descriptor["actions"][request["action"]]
-        if settings != action["defaults"] or not 0 < len(request["prompt"].encode()) <= action["maxPromptBytes"]:
+        seed = settings.get("seed")
+        if (type(seed) is not int or not action["seed"]["min"] <= seed <= action["seed"]["max"]
+                or settings != {**action["defaults"], "seed": seed}
+                or not 0 < len(request["prompt"].encode()) <= action["maxPromptBytes"]):
             raise ValueError("settings unavailable")
         inputs = request["inputs"]
         if len(inputs) != action.get("inputs", {}).get("min", 0):

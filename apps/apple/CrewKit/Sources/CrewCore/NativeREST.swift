@@ -72,7 +72,14 @@ public actor NativeREST {
     public func imageGenerations(member: String) async throws -> [Components.Schemas.GenerateImageResponse] {
         try await perform { client in
             let items = try await client.listImages(path: .init(memberId: member)).ok.body.json.generations
-            guard items.count <= 256, items.allSatisfy({ $0.memberId == member }) else { throw CrewFailure.invalidResponse }
+            guard items.count <= 256, items.count.isMultiple(of: 4) else { throw CrewFailure.invalidResponse }
+            for offset in stride(from: 0, to: items.count, by: 4) {
+                let group = items[offset..<offset + 4]
+                let ids = group.map(\.id)
+                guard Set(ids).count == 4, group.enumerated().allSatisfy({ slot, item in
+                    item.slot == slot && item.memberId == member && item.batchId == ids[0] && item.candidateIds == ids
+                }) else { throw CrewFailure.invalidResponse }
+            }
             return items
         }
     }
@@ -85,7 +92,8 @@ public actor NativeREST {
     public func generateImage(member: String, _ body: Components.Schemas.GenerateImageBody) async throws -> Components.Schemas.GenerateImageResponse {
         try await perform(mutation: true) { client in
             let result = try await client.generateImage(path: .init(memberId: member), body: .json(body)).accepted.body.json
-            guard result.memberId == member, result.id == body.id else { throw CrewFailure.invalidResponse }
+            guard result.memberId == member, result.id == body.id, result.batchId == body.id, result.slot == 0,
+                  result.candidateIds.first == body.id, Set(result.candidateIds).count == 4, result.candidateIds.count == 4 else { throw CrewFailure.invalidResponse }
             return result
         }
     }

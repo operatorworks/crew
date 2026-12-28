@@ -2362,16 +2362,16 @@ public enum Operations {
             }
         }
     }
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel-batch`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)`.
     public enum CancelImage {
         public static let id: Swift.String = "cancelImage"
         public struct Input: Sendable, Hashable {
-            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/path`.
             public struct Path: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path/memberId`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/path/memberId`.
                 public var memberId: Swift.String
-                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/path/generationId`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/path/generationId`.
                 public var generationId: Swift.String
                 /// Creates a new `Path`.
                 ///
@@ -2387,7 +2387,7 @@ public enum Operations {
                 }
             }
             public var path: Operations.CancelImage.Input.Path
-            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/header`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelImage.AcceptableContentType>]
                 /// Creates a new `Headers`.
@@ -2399,9 +2399,9 @@ public enum Operations {
                 }
             }
             public var headers: Operations.CancelImage.Input.Headers
-            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/requestBody`.
+            /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/requestBody/content/application\/json`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/requestBody/content/application\/json`.
                 case json(Components.Schemas.CancelImageBody)
             }
             public var body: Operations.CancelImage.Input.Body
@@ -2423,9 +2423,9 @@ public enum Operations {
         }
         @frozen public enum Output: Sendable, Hashable {
             public struct Ok: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/responses/200/content`.
+                /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel/POST/responses/200/content/application\/json`.
+                    /// - Remark: Generated from `#/paths/v1/members/{memberId}/images/{generationId}/cancel-batch/POST/responses/200/content/application\/json`.
                     case json(Components.Schemas.GenerateImageResponse)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
@@ -2452,7 +2452,7 @@ public enum Operations {
             }
             /// Success
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/200`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/200`.
             ///
             /// HTTP response code: `200 ok`.
             case ok(Operations.CancelImage.Output.Ok)
@@ -2475,7 +2475,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/400`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/400`.
             ///
             /// HTTP response code: `400 badRequest`.
             case badRequest(Components.Responses._Error)
@@ -2498,7 +2498,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/401`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/401`.
             ///
             /// HTTP response code: `401 unauthorized`.
             case unauthorized(Components.Responses._Error)
@@ -2521,7 +2521,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/404`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/404`.
             ///
             /// HTTP response code: `404 notFound`.
             case notFound(Components.Responses._Error)
@@ -2544,7 +2544,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/405`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/405`.
             ///
             /// HTTP response code: `405 methodNotAllowed`.
             case methodNotAllowed(Components.Responses._Error)
@@ -2567,7 +2567,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/409`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/409`.
             ///
             /// HTTP response code: `409 conflict`.
             case conflict(Components.Responses._Error)
@@ -2590,7 +2590,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/413`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/413`.
             ///
             /// HTTP response code: `413 contentTooLarge`.
             case contentTooLarge(Components.Responses._Error)
@@ -2613,7 +2613,7 @@ public enum Operations {
             }
             /// Bounded public error code.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/429`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/429`.
             ///
             /// HTTP response code: `429 tooManyRequests`.
             case tooManyRequests(Components.Responses._Error)
@@ -2636,7 +2636,7 @@ public enum Operations {
             }
             /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/500`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/500`.
             ///
             /// HTTP response code: `500 internalServerError`.
             case internalServerError(Components.Responses.CommandUnavailable)
@@ -2659,7 +2659,7 @@ public enum Operations {
             }
             /// The command outcome is unknown. Reconcile the original identity; retry_same_request requires the same request.
             ///
-            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)/responses/503`.
+            /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)/responses/503`.
             ///
             /// HTTP response code: `503 serviceUnavailable`.
             case serviceUnavailable(Components.Responses.CommandUnavailable)

@@ -225,8 +225,8 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  const {rows:[binding]}=await t.pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
    VALUES('machine','local','fixture','Fixture','ready','{}','1',now()) RETURNING profile`);
  const {rows:[imageMember]}=await t.pool.query("INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile) VALUES('owner',$1,'image',$2) RETURNING member_id",[randomUUID(),binding.profile]);
- await t.pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,revision,
-   action,settings,state,send_intent,execution_digest,installation,generation) VALUES('owner',$1,$2,'fixture','machine','local','fixture','1',
+ await t.pool.query(`INSERT INTO birbcrew_ts.image_operations(candidate_ids,batch_id,slot,owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,revision,
+   action,settings,state,send_intent,execution_digest,installation,generation) VALUES(ARRAY[$2::uuid,gen_random_uuid(),gen_random_uuid(),gen_random_uuid()],$2,0,'owner',$1,$2,'fixture','machine','local','fixture','1',
    'generate','{}','running',now(),'fixture',$3,1)`,[imageMember.member_id,imageId,randomUUID()]);
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
  await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async dir=>{

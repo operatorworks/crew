@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {createHash,randomInt,randomUUID} from "node:crypto";
 import type {IncomingMessage} from "node:http";
 import type {PoolClient} from "pg";
 import sharp from "sharp";
@@ -9,7 +9,7 @@ import {canonicalDigest} from "./canonical-json.ts";
 
 const maxBytes=8*1024*1024;
 export const galleryLimits = {ownerBytes: 256 * 1024**2, ownerPictures: 128, globalBytes: 1024**3};
-const fields='request_id AS id,member_id AS "memberId",state AS status,settings,evidence,digest,octet_length(content) AS bytes';
+const fields='request_id AS id,member_id AS "memberId",batch_id AS "batchId",candidate_ids AS "candidateIds",slot,CASE WHEN content IS NOT NULL THEN thumbnail END AS thumbnail,CASE WHEN content IS NOT NULL THEN summary END AS summary,state AS status,settings,evidence,digest,octet_length(content) AS bytes';
 export const hash=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 const capacity=()=>new NativeApiError(429,"capacity");
 const missing=()=>new NativeApiError(404,"not_found");
@@ -38,6 +38,17 @@ export async function sanitize(bytes:Buffer,media:string,size?:{width:number;hei
   } catch {throw new NativeApiError(400,"invalid_image");}
 }
 
+async function checkInputCapacity(db:PoolClient,owner:string){
+    const counts=(await db.query(`SELECT count(*)::int receipts,count(*) FILTER(WHERE owner_id=$1)::int owned_receipts,
+      count(*) FILTER(WHERE reserved>0)::int objects,count(*) FILTER(WHERE reserved>0 AND owner_id=$1)::int owned,
+      count(*) FILTER(WHERE original_hash IS NULL)::int pending,
+      count(*) FILTER(WHERE original_hash IS NULL AND owner_id=$1)::int owner_pending,
+      coalesce(sum(reserved),0)::float8 bytes,coalesce(sum(reserved) FILTER(WHERE owner_id=$1),0)::float8 owner_bytes
+      FROM birbcrew_ts.image_inputs`,[owner])).rows[0];
+    if(counts.receipts>=1024 || counts.owned_receipts>=128 || counts.objects>=256 || counts.owned>=32 ||
+      counts.bytes+maxBytes>1024**3 || counts.owner_bytes+maxBytes>128*1024**2 || counts.pending>=2 || counts.owner_pending>0)throw capacity();
+}
+
 export async function uploadImage(req:IncomingMessage,auth:DeviceAuth) {
   const media=req.headers["content-type"],key=uuid.parse(req.headers["idempotency-key"]);
   if(media!=="image/png" && media!=="image/jpeg")throw new NativeApiError(415,"unsupported_media");
@@ -53,14 +64,7 @@ export async function uploadImage(req:IncomingMessage,auth:DeviceAuth) {
       if(!prior.retained || prior.expires_at<=new Date())throw new NativeApiError(410,"expired");
       return {owner,id:prior.id as string,existing:true};
     }
-    const counts=(await db.query(`SELECT count(*)::int receipts,count(*) FILTER(WHERE owner_id=$1)::int owned_receipts,
-      count(*) FILTER(WHERE reserved>0)::int objects,count(*) FILTER(WHERE reserved>0 AND owner_id=$1)::int owned,
-      count(*) FILTER(WHERE original_hash IS NULL)::int pending,
-      count(*) FILTER(WHERE original_hash IS NULL AND owner_id=$1)::int owner_pending,
-      coalesce(sum(reserved),0)::float8 bytes,coalesce(sum(reserved) FILTER(WHERE owner_id=$1),0)::float8 owner_bytes
-      FROM birbcrew_ts.image_inputs`,[owner])).rows[0];
-    if(counts.receipts>=1024 || counts.owned_receipts>=128 || counts.objects>=256 || counts.owned>=32 ||
-      counts.bytes+maxBytes>1024**3 || counts.owner_bytes+maxBytes>128*1024**2 || counts.pending>=2 || counts.owner_pending>0)throw capacity();
+    await checkInputCapacity(db,owner);
     const {rows:[row]}=await db.query("INSERT INTO birbcrew_ts.image_inputs(owner_id,upload_key,media) VALUES($1,$2,$3) RETURNING id",[owner,key,media]);
     return {id:row.id as string,owner,existing:false};
   });
@@ -93,7 +97,7 @@ export async function uploadImage(req:IncomingMessage,auth:DeviceAuth) {
   }
 }
 
-const historyPath = /^\/v1\/members\/([a-f0-9-]{36})\/images(?:\/([a-f0-9-]{36})(?:\/(cancel|content))?)?$/;
+const historyPath = /^\/v1\/members\/([a-f0-9-]{36})\/images(?:\/([a-f0-9-]{36})(?:\/(cancel-batch|content))?)?$/;
 const ownerScope = "s.configured AND (s.shared OR $1=ANY(s.owner_ids))";
 const fresh = "m.seen_at >= clock_timestamp()-interval '90 seconds'";
 
@@ -136,8 +140,8 @@ async function reserve(db:PoolClient,owner:string,member:string) {
       coalesce(max(promises) FILTER(WHERE owner_id=$1),0)::float8 AS promised,
       EXISTS(SELECT FROM birbcrew_ts.image_operations WHERE member_id=$2 AND finished_at IS NULL) AS busy
     FROM totals`,[owner,member]);
-  if(q.busy || q.pending>=16 || q.owned>=4 || q.promised+maxBytes>galleryLimits.ownerBytes ||
-      q.others+q.promised+maxBytes>galleryLimits.globalBytes)throw capacity();
+  if(q.busy || q.pending+4>16 || q.owned+4>4 || q.promised+4*maxBytes>galleryLimits.ownerBytes ||
+      q.others+q.promised+4*maxBytes>galleryLimits.globalBytes)throw capacity();
 }
 
 export async function imageRoute(db:PoolClient,owner:string,method:string|undefined,path:string,input:unknown) {
@@ -150,36 +154,73 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
   if(!binding)throw missing();
   const table="birbcrew_ts.image_operations",where="owner_id=$1 AND member_id=$2 AND request_id=$3";
   if(!id && method==="GET")return {status:200,body:{generations:(await db.query(`SELECT ${fields} FROM ${table}
-      WHERE owner_id=$1 AND member_id=$2 AND (content IS NOT NULL OR request_id IN
-        (SELECT request_id FROM birbcrew_ts.image_operations WHERE owner_id=$1 AND member_id=$2 ORDER BY created_at DESC,request_id LIMIT 128))
-      ORDER BY created_at DESC,request_id`,[owner,member])).rows}};
+      WHERE owner_id=$1 AND member_id=$2 AND batch_id IN
+        (SELECT batch_id FROM ${table} WHERE owner_id=$1 AND member_id=$2 AND slot=0 ORDER BY created_at DESC,batch_id LIMIT 64)
+      ORDER BY created_at DESC,batch_id,slot`,[owner,member])).rows}};
   if(!id && method==="POST") {
     const body=imageRequest.parse(input),digest=canonicalDigest({member,...body});
-    const {rows:[prior]}=await db.query(`SELECT ${fields},submitted_digest FROM ${table} WHERE owner_id=$1 AND request_id=$2`,[owner,body.id]);
+    const {rows:[prior]}=await db.query(`SELECT ${fields},recipe IS NULL AS expired,submitted_digest FROM ${table} WHERE owner_id=$1 AND request_id=$2`,[owner,body.id]);
     if(prior) {
-      const {submitted_digest,...result}=prior;
+      const {submitted_digest,expired,...result}=prior;
       if(submitted_digest!==digest)throw new NativeApiError(409,"key_conflict");
+      if(expired)throw new NativeApiError(410,"expired");
       return {status:202,body:result};
     }
+    let previousSeeds:number[]=[];
+    if(body.parentBatch) {
+      const {rows:[parent]}=await db.query(`SELECT recipe FROM ${table} WHERE owner_id=$1 AND member_id=$2 AND batch_id=$3 AND slot=0`,
+        [owner,member,body.parentBatch]);
+      if(!parent?.recipe)throw new NativeApiError(410,"expired");
+      if(!body.selectedCandidate){
+        Object.assign(body,parent.recipe);
+        previousSeeds=(await db.query(`SELECT settings->>'seed' AS seed FROM ${table} WHERE owner_id=$1 AND batch_id=$2`,[owner,body.parentBatch])).rows.map(r=>Number(r.seed));
+      }
+    }
+    if(body.operation==="iterate")body.operation="edit";
+    if(body.operation==="repeat")throw new NativeApiError(410,"expired");
+    if(body.selectedCandidate && (!body.parentBatch || body.operation!=="edit" || body.inputIds.length))throw new NativeApiError(400,"invalid_settings");
     const model=await availableImageModel(db,owner,binding.profile);
     if(!model)throw new NativeApiError(409,"selected_model_unavailable");
     const desc=imageActions.parse(model.actions)[body.operation];
     if(!desc)throw new NativeApiError(400,"invalid_settings");
+    if(body.selectedCandidate){
+      const {rows:[picture]}=await db.query(`SELECT content,digest FROM ${table} WHERE owner_id=$1 AND member_id=$2 AND batch_id=$3 AND request_id=$4 AND content IS NOT NULL FOR UPDATE`,[owner,member,body.parentBatch,body.selectedCandidate]);
+      if(!picture)throw missing();
+      if(!desc.inputs?.types.includes("image/png") || picture.content.length>desc.inputs.maxBytes)throw new NativeApiError(400,"invalid_settings");
+      await checkInputCapacity(db,owner);
+      const {rows:[file]}=await db.query(`INSERT INTO birbcrew_ts.image_inputs(owner_id,upload_key,media,original_hash,digest,content,reserved)
+        VALUES($1,gen_random_uuid(),'image/png',$2,$2,$3,$4) RETURNING id`,[owner,picture.digest,picture.content,picture.content.length]);
+      body.inputIds=[file.id];
+    }
     const settings=resolveSettings(desc,body);
+    const range=desc.seed;
+    if(range && range.max-range.min<3)throw new NativeApiError(409,"selected_model_unavailable");
+    const seeds=new Set<number>();
+    if(range && (!body.parentBatch || body.selectedCandidate) && body.settings.seed!==undefined)seeds.add(body.settings.seed);
+    if(range)while(seeds.size<4){
+      const candidate=randomInt(range.min,range.max+1);
+      if(range.max-range.min<7 || !previousSeeds.includes(candidate))seeds.add(candidate);
+    }
     await reserve(db,owner,member);
-    const {rows:[result]}=await db.query(`INSERT INTO ${table}
-      (owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,revision,action,prompt,settings,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'waiting') RETURNING ${fields}`,
-      [owner,member,body.id,digest,model.source_id,model.backend_id,model.model_id,model.revision,body.operation,body.prompt,settings]);
+    const ids=[body.id,randomUUID(),randomUUID(),randomUUID()];
+    let result;
+    for(const [slot,id] of ids.entries()){
+      const {rows:[child]}=await db.query(`INSERT INTO ${table}
+        (owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,revision,action,prompt,settings,state,batch_id,slot,parent_batch,selected_candidate,recipe,candidate_ids)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'waiting',$12,$13,$14,$15,$16,$17) RETURNING ${fields}`,
+        [owner,member,id,digest,model.source_id,model.backend_id,model.model_id,model.revision,body.operation,null,
+        {...settings,seed:[...seeds][slot]},body.id,slot,body.parentBatch,body.selectedCandidate,slot===0?{operation:body.operation,prompt:body.prompt,settings,inputIds:body.inputIds}:null,ids]);
+      if(slot===0)result=child;
+    }
     let total=0;
     for(const [index,inputId] of body.inputIds.entries()) {
       const {rows:[file]}=await db.query(`SELECT media,reserved FROM birbcrew_ts.image_inputs
-        WHERE owner_id=$1 AND id=$2 AND expires_at>now() AND content IS NOT NULL FOR UPDATE`,[owner,inputId]);
+        WHERE owner_id=$1 AND id=$2 AND (expires_at>now() OR $3) AND content IS NOT NULL FOR UPDATE`,[owner,inputId,Boolean(body.parentBatch && !body.selectedCandidate)]);
       if(!file)throw missing();
       total+=file.reserved;
       if(!desc.inputs?.types.includes(file.media) || file.reserved>desc.inputs.maxBytes || total>32*1024**2)
         throw new NativeApiError(400,"invalid_settings");
-      await db.query("INSERT INTO birbcrew_ts.image_pins VALUES($1,$2,$3,$4)",[owner,body.id,index,inputId]);
+      for(const id of ids)await db.query("INSERT INTO birbcrew_ts.image_pins VALUES($1,$2,$3,$4)",[owner,id,index,inputId]);
     }
     return {status:202,body:result};
   }
@@ -188,7 +229,7 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
   if(method==="DELETE" && action==="content") {
     const result=await db.query(`UPDATE ${table} SET content=NULL WHERE ${where} AND state='succeeded'`,ids);
     if(!result.rowCount)throw missing();
-  }else if(method==="POST" && action==="cancel") {
+  }else if(method==="POST" && action==="cancel-batch") {
     z.strictObject({}).parse(input);
     await db.query(`UPDATE ${table} SET cancel_requested=true,
       state=CASE WHEN send_intent IS NULL THEN 'cancelled' ELSE 'cancel_requested' END,
@@ -197,9 +238,9 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
       lease_until=CASE WHEN send_intent IS NOT NULL THEN lease_until END,
       reserved=CASE WHEN send_intent IS NULL THEN 0 ELSE reserved END,
       prompt=CASE WHEN send_intent IS NULL THEN NULL ELSE prompt END
-      WHERE ${where} AND finished_at IS NULL`,ids);
+      WHERE owner_id=$1 AND member_id=$2 AND batch_id=$3 AND finished_at IS NULL`,ids);
     await db.query(`DELETE FROM birbcrew_ts.image_pins p USING ${table} o WHERE
-      (p.owner_id,p.request_id)=(o.owner_id,o.request_id) AND o.owner_id=$1 AND o.member_id=$2 AND o.request_id=$3 AND o.finished_at IS NOT NULL`,ids);
+      (p.owner_id,p.request_id)=(o.owner_id,o.request_id) AND o.owner_id=$1 AND o.member_id=$2 AND o.batch_id=$3 AND o.finished_at IS NOT NULL`,ids);
   }else if(method!=="GET" || action)return;
   const {rows:[op]}=await db.query(`SELECT ${fields} FROM ${table} WHERE ${where}`,ids);
   if(!op)throw missing();

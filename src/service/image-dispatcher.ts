@@ -1,3 +1,5 @@
+import {summarizeNext} from "./image-summaries.ts";
+import sharp from "sharp";
 import {Pool,type PoolClient} from "pg";
 import {setTimeout as sleep} from "node:timers/promises";
 import {z} from "zod";
@@ -15,12 +17,17 @@ const reply=z.object({
 });
 const table="birbcrew_ts.image_operations";
 async function finish(db:PoolClient,execution:string,lease:string,state:string,evidence:string,content:Buffer|null=null) {
-  const {rows:[row]}=await db.query(`UPDATE ${table} SET state=$3,evidence=$4,content=$5,digest=$6,reserved=0,
+  const {rows:[row]}=await db.query(`UPDATE ${table} SET state=$3,evidence=$4,thumbnail=$7,content=$5,digest=$6,reserved=0,
     ack_pending=$5::bytea IS NOT NULL,finished_at=clock_timestamp(),lease=NULL,lease_until=NULL,prompt=NULL
-    WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL RETURNING owner_id,request_id`,
-    [execution,lease,state,evidence,content,content&&hash(content)]);
+    WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL RETURNING owner_id,request_id,batch_id`,
+    [execution,lease,state,evidence,content,content&&hash(content),content && (await sharp(content).resize(96,96,{fit:"inside"}).jpeg({quality:65}).toBuffer()).toString("base64")]);
   if(!row)return;
   await db.query("DELETE FROM birbcrew_ts.image_pins WHERE owner_id=$1 AND request_id=$2",[row.owner_id,row.request_id]);
+  if(evidence==="resource_exhausted"){
+    await db.query(`UPDATE ${table} SET state='failed',evidence='batch_resource_exhausted',reserved=0,
+      finished_at=now(),prompt=NULL,lease=NULL,lease_until=NULL
+      WHERE owner_id=$1 AND batch_id=$2 AND finished_at IS NULL AND send_intent IS NULL`,[row.owner_id,row.batch_id]);
+  }
   if(!content)return;
   // The other owners' promises may already be backed by their own pictures.
   // Preserve precisely that reserved capacity when choosing this owner's evictions.
@@ -31,7 +38,7 @@ async function finish(db:PoolClient,execution:string,lease:string,state:string,e
       max(stored) FILTER(WHERE owner_id=$1)::float8 AS owned,
       max(pictures) FILTER(WHERE owner_id=$1)::int AS pictures FROM owners`,[row.owner_id]);
   const {rows}=await db.query(`SELECT request_id,octet_length(content) AS bytes FROM ${table} WHERE owner_id=$1
-    AND request_id<>$2 AND content IS NOT NULL ORDER BY finished_at,request_id`,[row.owner_id,row.request_id]);
+    AND batch_id<>$2 AND content IS NOT NULL ORDER BY finished_at,request_id`,[row.owner_id,row.batch_id]);
   for(const old of rows){
     if(limits.others+limits.owned<=galleryLimits.globalBytes && limits.owned<=galleryLimits.ownerBytes && limits.pictures<=galleryLimits.ownerPictures)break;
     await db.query(`UPDATE ${table} SET content=NULL WHERE owner_id=$1 AND request_id=$2`,[row.owner_id,old.request_id]);
@@ -47,7 +54,7 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
       AND NOT EXISTS(SELECT FROM ${table} busy WHERE busy.source_id=o.source_id AND busy.execution_id<>o.execution_id
         AND busy.finished_at IS NULL AND (busy.send_intent IS NOT NULL OR busy.lease IS NOT NULL))
       AND (lease_until IS NULL OR lease_until<clock_timestamp()) ORDER BY (send_intent IS NOT NULL OR lease IS NOT NULL) DESC,
-      created_at LIMIT 1 FOR UPDATE`,[source.id]);
+      created_at,batch_id,slot LIMIT 1 FOR UPDATE`,[source.id]);
     if(!op)return;
     const {rows:[claim]}=await db.query(`UPDATE ${table} SET lease=gen_random_uuid(),lease_until=now()+interval '15 seconds'
       WHERE execution_id=$1 RETURNING lease`,[op.execution_id]);
@@ -97,26 +104,30 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     }
     const body=await store.transaction(async db=>{
       await admission(db,op.owner_id);
-      const {rows:[cur]}=await db.query(`SELECT *,birbcrew_ts.image_profile(source_id,backend_id,model_id) AS profile
-        FROM ${table} WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL
+      const {rows:[cur]}=await db.query(`SELECT *, (SELECT b.recipe->>'prompt' FROM ${table} b WHERE b.owner_id=c.owner_id AND b.request_id=c.batch_id) AS recipe_prompt,birbcrew_ts.image_profile(source_id,backend_id,model_id) AS profile
+        FROM ${table} c WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL
         AND NOT cancel_requested AND deadline>clock_timestamp() FOR UPDATE`,[op.execution_id,op.lease]);
       if(!cur)return;
       const open=cur.send_intent ? {rowCount:1} : await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
       if(!open.rowCount)return;
       const model=await availableImageModel(db,cur.owner_id,cur.profile);
       if(!model)return;
+      if(model.revision!==cur.revision && !cur.send_intent){
+        await finish(db,cur.execution_id,op.lease,"failed","revision_changed");
+        return;
+      }
       const {rows}=await db.query(`SELECT i.id,i.content,i.media,i.reserved FROM birbcrew_ts.image_pins p JOIN birbcrew_ts.image_inputs i
         ON (i.owner_id,i.id)=(p.owner_id,p.input_id) WHERE p.owner_id=$1 AND p.request_id=$2 ORDER BY p.position`,[cur.owner_id,cur.request_id]);
       const act=imageActions.parse(model.actions)[cur.action as "generate"|"edit"];
       try {
         if(!act || rows.some(f=>!act.inputs?.types.includes(f.media) || f.reserved>act.inputs.maxBytes))throw Error();
-        const effective=resolveSettings(act,{id:cur.request_id,operation:cur.action,prompt:cur.prompt,settings:cur.settings,inputIds:rows.map(f=>f.id)});
+        const effective=resolveSettings(act,{id:cur.request_id,operation:cur.action,prompt:cur.recipe_prompt,settings:cur.settings,inputIds:rows.map(f=>f.id)});
         if(canonical(effective)!==canonical(cur.settings))throw Error();
       }catch{
         await finish(db,cur.execution_id,op.lease,"failed","invalid_settings");
         return;
       }
-      const bytes=Buffer.from(canonical({model:cur.model_id,action:cur.action,prompt:cur.prompt,settings:cur.settings,inputs:rows.map(f=>f.content.toString("base64"))}));
+      const bytes=Buffer.from(canonical({model:cur.model_id,action:cur.action,prompt:cur.recipe_prompt,settings:cur.settings,inputs:rows.map(f=>f.content.toString("base64"))}));
       await db.query(`UPDATE ${table} SET send_intent=coalesce(send_intent,clock_timestamp()),installation=$3,generation=$4,
         execution_digest=$5,deadline=CASE WHEN send_intent IS NULL THEN clock_timestamp()+interval '12 minutes' ELSE deadline END
         WHERE execution_id=$1 AND lease=$2`,[cur.execution_id,op.lease,status.installation,status.generation,hash(bytes)]);
@@ -149,9 +160,10 @@ export async function sweepImages(store:MemberStore) {
       WHERE finished_at IS NULL AND deadline<=clock_timestamp()`);
     await db.query(`DELETE FROM birbcrew_ts.image_pins p USING ${table} o
       WHERE (p.owner_id,p.request_id)=(o.owner_id,o.request_id) AND o.finished_at IS NOT NULL`);
-    await db.query(`DELETE FROM ${table} WHERE finished_at IS NOT NULL AND NOT ack_pending AND content IS NULL
-      AND created_at<clock_timestamp()-interval '48 hours'`);
-    await db.query(`DELETE FROM birbcrew_ts.image_inputs i WHERE expires_at<=clock_timestamp() AND NOT EXISTS(
+    await db.query(`UPDATE ${table} root SET recipe=NULL WHERE recipe IS NOT NULL AND NOT EXISTS
+      (SELECT FROM ${table} c WHERE c.owner_id=root.owner_id AND c.batch_id=root.batch_id AND
+        (c.finished_at IS NULL OR c.content IS NOT NULL OR c.finished_at>now()-interval '48 hours'))`);
+    await db.query(`DELETE FROM birbcrew_ts.image_inputs i WHERE expires_at<=clock_timestamp() AND NOT EXISTS(SELECT FROM ${table} o WHERE o.owner_id=i.owner_id AND (o.recipe->'inputIds') ? i.id::text) AND NOT EXISTS(
       SELECT FROM birbcrew_ts.image_pins p WHERE p.owner_id=i.owner_id AND p.input_id=i.id)`);
   });
 }
@@ -170,6 +182,6 @@ if(import.meta.main){
   process.once("SIGTERM",()=>controller.abort());process.once("SIGINT",()=>controller.abort());
   try{
     await configureSources(store,configured);
-    await Promise.all([loop(()=>sweepImages(store),15000,controller.signal), ...configured.flatMap(s=>[loop(()=>poll(store,s),15000,controller.signal),loop(()=>dispatch(store,s),500,controller.signal)])]);
+    await Promise.all([loop(()=>summarizeNext(store,process.env.CREW_IMAGE_SUMMARY_ROUTE),15000,controller.signal),loop(()=>sweepImages(store),15000,controller.signal), ...configured.flatMap(s=>[loop(()=>poll(store,s),15000,controller.signal),loop(()=>dispatch(store,s),500,controller.signal)])]);
   }finally{await pool.end();}
 }

@@ -32,8 +32,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /v1/members/{memberId}/images/{generationId}/content`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)`.
     func deleteImage(_ input: Operations.DeleteImage.Input) async throws -> Operations.DeleteImage.Output
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel-batch`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)`.
     func cancelImage(_ input: Operations.CancelImage.Input) async throws -> Operations.CancelImage.Output
     /// - Remark: HTTP `POST /v1/members/{memberId}/jobs`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/jobs/post(createJob)`.
@@ -179,8 +179,8 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
+    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel-batch`.
+    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel-batch/post(cancelImage)`.
     public func cancelImage(
         path: Operations.CancelImage.Input.Path,
         headers: Operations.CancelImage.Input.Headers = .init(),

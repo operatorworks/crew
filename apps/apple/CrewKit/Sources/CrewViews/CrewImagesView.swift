@@ -62,6 +62,8 @@ struct CrewImagesView: View {
         models.first { $0.profile == member.profile }
     }
 
+    @State private var selected: Components.Schemas.GenerateImageResponse?
+    @State private var change = ""
     @State private var pending = false
     private struct ActionControls {
         let sizes: [CGSize]
@@ -135,10 +137,14 @@ struct CrewImagesView: View {
                 if pending {
                     Button("Retry saved request") { Task { await recover() } }
                 }
-                Button(sources.isEmpty ? "Generate" : "Edit image") { Task { await submit() } }
+                Button(sources.isEmpty ? "Generate four" : "Edit into four") { Task { await submit() } }
                     .disabled(!settingsValid || pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Section("Recent images") {
                     ForEach(recent, id: \.id) { item in
+                        if item.slot == 0 {
+                            Button("Another four") { Task { await derived(item, iterate: false) } }
+                                .disabled(sending || pending || recent.contains { $0.status == .waiting || $0.status == .running })
+                        }
                         Button {
                             Task {
                                 do { let data = try await workspace.imageConnection().imageContent(item); preview = UIImage(data: data) }
@@ -146,19 +152,33 @@ struct CrewImagesView: View {
                             }
                         } label: {
                             VStack(alignment: .leading) {
+                                if let encoded = item.thumbnail, let data = Data(base64Encoded: encoded), let thumb = UIImage(data: data) {
+                                    Image(uiImage: thumb).resizable().scaledToFit().frame(height: 80)
+                                }
+                                Text("Candidate \(item.slot + 1) of 4")
+                                if item.bytes != nil { Text(item.summary ?? "Summary unavailable") }
                                 if item.evidence == "resource_exhausted" { Text("The image backend ran out of memory.") }
                                 else { Text(item.evidence == "not_started" ? "Never started" : item.status.rawValue) }
                                 Text("\(item.settings.width) × \(item.settings.height)").font(.caption)
                             }
                         }.disabled(item.bytes == nil)
                         if item.bytes != nil {
+                            if let limits = profile?.actions.edit?.inputs, limits.min == 1,
+                               limits.types.contains(where: { $0.rawValue == "image/png" }), (item.bytes ?? 0) <= limits.maxBytes {
+                                Button("Iterate on candidate \(item.slot + 1)") { selected = item; change = "" }
+                                if selected?.id == item.id {
+                                    TextField("Describe the change", text: $change, axis: .vertical)
+                                    Button("Generate four variations") { Task { await derived(item, iterate: true) } }
+                                        .disabled(sending || pending || change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                            } else { Text("This model cannot edit this picture.").font(.caption) }
                             Button("Delete picture", role: .destructive) { Task { do {
                                 try await workspace.imageConnection().deleteImage(member: member.memberId, id: item.id)
                                 preview = nil
                             } catch { notice = "Unable to delete this picture." } } }
                         } else if item.status == .waiting || item.status == .running {
-                            Button("Cancel render") { Task { do {
-                                try await workspace.imageConnection().cancelImage(member: member.memberId, id: item.id)
+                            Button("Cancel remaining candidates") { Task { do {
+                                try await workspace.imageConnection().cancelImage(member: member.memberId, id: item.batchId)
                             } catch { notice = "Unable to confirm cancellation." } } }
                         }
                     }
@@ -197,7 +217,8 @@ struct CrewImagesView: View {
                 } catch { notice = "Unable to import these images." }
                 selection = []
             }
-            .task {
+            .task(id: member.memberId) {
+                recent = []; preview = nil; selected = nil
                 await recover()
                 while !Task.isCancelled {
                     do {
@@ -226,6 +247,24 @@ struct CrewImagesView: View {
         } catch {
             pending = (try? await workspace.savedImageDraft(member: member.memberId))?.pending != false
             notice = "Check history before starting a new picture."
+        }
+    }
+
+    private func derived(_ item: Components.Schemas.GenerateImageResponse, iterate: Bool) async {
+        guard !sending, !pending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            var request = Components.Schemas.GenerateImageBody(id: UUID().uuidString.lowercased(),
+                operation: iterate ? .iterate : ._repeat, prompt: iterate ? change : "", settings: .init(), inputIds: [])
+            request.parentBatch = item.batchId
+            request.selectedCandidate = iterate ? item.id : nil
+            try await workspace.submitImage(member: member.memberId, request)
+            selected = nil
+            notice = "Four candidates requested."
+        } catch {
+            pending = (try? await workspace.savedImageDraft(member: member.memberId))?.pending == true
+            notice = "Unable to confirm the batch request."
         }
     }
 
