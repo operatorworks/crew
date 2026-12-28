@@ -28,4 +28,4 @@ Planning only. This feature spans the member API, database, source dispatcher, s
 
 A qualifying summarizer and live proof remain open. The integration owner must demonstrate a discovered model with verified provenance, class and supported inference before the summary feature ships. Batch work can proceed independently. No changes to Switchboard, the live phone stack or the separate CUDA fix are required by this plan.
 
-Opus and Sol completed proposals and refinement. Grok was excluded by request. The reviewed packet SHA-256 is . [Refinement dispositions](research/refinement/dispositions.md) describe subsequent local corrections. The implementation-plan skill's standard three-seat Ready designation is unavailable under this review constraint.
+Opus and Sol completed proposals and refinement. Grok was excluded by request. The reviewed packet SHA-256 is 208722b7d0821c3a00198959575987b7596bf202c256e32964fef67f1993ba73. [Refinement dispositions](research/refinement/dispositions.md) describe subsequent local corrections. The implementation-plan skill's standard three-seat Ready designation is unavailable under this review constraint.
