@@ -659,11 +659,13 @@ private actor StorageGate {
         draft.inputs[0].upload?.expiresAt = .distantPast
         try JSONEncoder().encode(draft).write(to: directory.appending(path: "image-" + credentialHash + ".json"))
     }
-    let receipt = Components.Schemas.GenerateImageResponse(id: id, memberId: member, batchId: id,
-        candidateIds: [id] + (0..<3).map { _ in UUID().uuidString.lowercased() }, slot: 0,
-        repeatAction: .edit, thumbnail: nil, summary: nil, status: .waiting,
-        settings: .init(width: 64, height: 64), evidence: nil, digest: nil, bytes: nil)
-    let response = try JSONEncoder().encode(receipt)
+    // The wire receipt requires explicit nulls for fields without a value yet.
+    let response = try JSONSerialization.data(withJSONObject: [
+        "id": id, "memberId": member, "batchId": id,
+        "candidateIds": [id] + (0..<3).map { _ in UUID().uuidString.lowercased() }, "slot": 0,
+        "repeatAction": "edit", "thumbnail": NSNull(), "summary": NSNull(), "status": "waiting",
+        "settings": ["width": 64, "height": 64], "evidence": NSNull(), "digest": NSNull(), "bytes": NSNull(),
+    ] as [String: Any])
     let http = TestHTTP { call in
         guard call.operation == "generateImage" else { throw CrewFailure.unavailable }
         let replay = try JSONDecoder().decode(Components.Schemas.GenerateImageBody.self, from: #require(call.body))
