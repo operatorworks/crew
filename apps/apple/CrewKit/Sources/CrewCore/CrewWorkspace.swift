@@ -124,6 +124,9 @@ import OpenAPIRuntime
         await flushDrafts()
         try? await rest?.unregisterPush()
         guard generation == expected else { return }
+        if let endpoint = try? CrewEndpoint(address), !server.isEmpty, endpoint.identity != server {
+            clearPrivateDrafts()
+        }
         clearConnection(); session = nil; rest = nil; phase = .setup
         do {
             let endpoint = try CrewEndpoint(address)
