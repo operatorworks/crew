@@ -104,7 +104,8 @@ public actor CommandJournal {
         self.digest = digest
         let data = try JournalFile.read(directory: directory)
         if let data {
-            let document = try CrewJSON.decoder().decode(Document.self, from: data)
+            let filtered = try Self.retireImageCreates(data)
+            let document = try CrewJSON.decoder().decode(Document.self, from: filtered ?? data)
             guard document.version == 1, document.server == endpoint.identity,
                   document.deviceID == self.deviceID, document.entries.count <= 100 else { throw CrewFailure.conflict }
             var ids = Set<String>()
@@ -119,8 +120,25 @@ public actor CommandJournal {
                 if let receipt = entry.receipt { try Self.matches(receipt, entry: entry, deviceID: self.deviceID) }
                 if let member = entry.member { try Self.matches(member, entry: entry) }
             }
+            if let filtered { try JournalFile.write(filtered, directory: directory) }
             entries = document.entries
         } else { entries = [] }
+    }
+
+    private static func retireImageCreates(_ data: Data) throws -> Data? {
+        guard var raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = raw["entries"] as? [[String: Any]] else { throw CrewFailure.invalidResponse }
+        let retained = entries.filter { entry in
+            guard let target = entry["target"] as? [String: Any], target.count == 1,
+                  target["createAgent"] is [String: Any],
+                  let encoded = entry["exactBody"] as? String, let bytes = Data(base64Encoded: encoded),
+                  let body = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+            else { return true }
+            return body["engine"] as? String != "image"
+        }
+        guard retained.count != entries.count else { return nil }
+        raw["entries"] = retained
+        return try JSONSerialization.data(withJSONObject: raw)
     }
 
     public func allEntries() -> [JournalEntry] { entries }
@@ -164,9 +182,6 @@ public actor CommandJournal {
         try ContractValidation.text(command.title, bytes: 200, nonempty: true)
         try ContractValidation.text(command.text, bytes: 65_536, nonempty: true)
         return try prepare(commandID: command.commandId, target: .createJob(memberID: ContractValidation.identifier(memberID), jobID: jobID), body: CanonicalCommandJSON.encode(command))
-    }
-    public func prepareImageMember(requestID: String, displayName: String, profile: String) throws -> JournalEntry {
-        try prepareMember(requestID: requestID, displayName: displayName, profile: profile, engine: .image, instructions: nil)
     }
     public func prepareMember(requestID: String, displayName: String, profile: String, engine: Components.Schemas.CreateMember.EnginePayload, instructions: String?) throws -> JournalEntry {
         let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: engine, profile: profile, instructions: instructions)

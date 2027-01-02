@@ -121,8 +121,7 @@ worker. Start that worker against the same database and Temporal namespace as
 the device gateway using the [provider account configuration](member-profiles.md).
 Selecting a hosted agent opens its member conversation. OpenCode and Cursor
 use a fresh conversation for each message. The coding-job picker uses the
-coding worker's qualified Pi profiles. Image members use the image source
-inventory and open their own gallery.
+coding worker's qualified Pi profiles.
 
 Clients that support hosted conversations request the expanded device model catalog
 with `Prefer: include-registered-profiles` on `GET /v1/models`. The default

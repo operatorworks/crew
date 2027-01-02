@@ -9,7 +9,6 @@ public struct CrewRootView: View {
     @State private var selectedJob: String?
     @State private var selectedAgent: String?
     @State private var hostedMember: Components.Schemas.Member?
-    @State private var imageMember: Components.Schemas.Member?
     @State private var sheet: Sheet?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -23,10 +22,10 @@ public struct CrewRootView: View {
             else { navigation }
         }
         .onChange(of: workspace.phase) { _, value in
-            if value != .connected { sheet = nil; selectedJob = nil; selectedAgent = nil; hostedMember = nil; imageMember = nil }
+            if value != .connected { sheet = nil; selectedJob = nil; selectedAgent = nil; hostedMember = nil }
         }
         .onChange(of: workspace.notificationNavigation) { _, value in
-            if let value { sheet = nil; selectedAgent = nil; hostedMember = nil; imageMember = nil; selectedJob = value.jobID }
+            if let value { sheet = nil; selectedAgent = nil; hostedMember = nil; selectedJob = value.jobID }
         }
         .sheet(item: $sheet) { item in
             switch item {
@@ -45,7 +44,6 @@ public struct CrewRootView: View {
             NavigationStack {
                 sidebar
                     .navigationDestination(item: $hostedMember) { member in HostedMemberView(workspace: workspace, member: member).id(member.memberId) }
-                    .navigationDestination(item: $imageMember) { member in CrewImagesView(workspace: workspace, member: member).id(member.memberId) }
                     .navigationDestination(item: $selectedJob) { id in CrewJobLoader(workspace: workspace, jobID: id).id(id) }
             }
         } else { split }
@@ -58,12 +56,7 @@ public struct CrewRootView: View {
             if let hostedMember {
                 HostedMemberView(workspace: workspace, member: hostedMember).id(hostedMember.memberId)
             } else {
-                #if os(iOS)
-                if let imageMember { CrewImagesView(workspace: workspace, member: imageMember).id(imageMember.memberId) }
-                else { jobDetail }
-                #else
                 jobDetail
-                #endif
             }
         }
     }
@@ -81,11 +74,11 @@ public struct CrewRootView: View {
             if let notice = workspace.featureNotice { Section { Text(verbatim: notice).foregroundStyle(.secondary) } }
             if let error = workspace.error { Section { Text(verbatim: error).foregroundStyle(.red) } }
             Section("Agents") {
-                Button("All agents") { selectedAgent = nil; hostedMember = nil; imageMember = nil }
+                Button("All agents") { selectedAgent = nil; hostedMember = nil }
                 ForEach(workspace.members, id: \.memberId) { member in
                     Button { selectedAgent = member.memberId
                         hostedMember = workspace.registeredProfiles.contains { $0.engine.rawValue == member.engine.rawValue && $0.profile == member.profile } ? member : nil
-                        imageMember = member.engine == .image ? member : nil; selectedJob = nil } label: {
+                        selectedJob = nil } label: {
                         VStack(alignment: .leading) {
                             Text(verbatim: member.displayName ?? "Agent")
                             Text(verbatim: member.engine.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
@@ -97,7 +90,7 @@ public struct CrewRootView: View {
             }
             Section("Jobs") {
                 ForEach(workspace.jobs.filter { selectedAgent == nil || $0.memberId == selectedAgent }, id: \.jobId) { job in
-                    Button { hostedMember = nil; imageMember = nil; selectedJob = job.jobId } label: {
+                    Button { hostedMember = nil; selectedJob = job.jobId } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: job.title)
                             Text(JobPresentation.execution(job)).font(.caption).foregroundStyle(.secondary)

@@ -11,30 +11,6 @@ public import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
-    /// - Remark: HTTP `GET /v1/image-models`.
-    /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
-    func listImageModels(_ input: Operations.ListImageModels.Input) async throws -> Operations.ListImageModels.Output
-    /// - Remark: HTTP `POST /v1/image-inputs`.
-    /// - Remark: Generated from `#/paths//v1/image-inputs/post(uploadImage)`.
-    func uploadImage(_ input: Operations.UploadImage.Input) async throws -> Operations.UploadImage.Output
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)`.
-    func listImages(_ input: Operations.ListImages.Input) async throws -> Operations.ListImages.Output
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)`.
-    func generateImage(_ input: Operations.GenerateImage.Input) async throws -> Operations.GenerateImage.Output
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)`.
-    func imageStatus(_ input: Operations.ImageStatus.Input) async throws -> Operations.ImageStatus.Output
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}/content`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)`.
-    func imageContent(_ input: Operations.ImageContent.Input) async throws -> Operations.ImageContent.Output
-    /// - Remark: HTTP `DELETE /v1/members/{memberId}/images/{generationId}/content`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)`.
-    func deleteImage(_ input: Operations.DeleteImage.Input) async throws -> Operations.DeleteImage.Output
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
-    func cancelImage(_ input: Operations.CancelImage.Input) async throws -> Operations.CancelImage.Output
     /// - Remark: HTTP `POST /v1/members/{memberId}/jobs`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/jobs/post(createJob)`.
     func createJob(_ input: Operations.CreateJob.Input) async throws -> Operations.CreateJob.Output
@@ -106,92 +82,6 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
-    /// - Remark: HTTP `GET /v1/image-models`.
-    /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
-    public func listImageModels(headers: Operations.ListImageModels.Input.Headers = .init()) async throws -> Operations.ListImageModels.Output {
-        try await listImageModels(Operations.ListImageModels.Input(headers: headers))
-    }
-    /// - Remark: HTTP `POST /v1/image-inputs`.
-    /// - Remark: Generated from `#/paths//v1/image-inputs/post(uploadImage)`.
-    public func uploadImage(
-        headers: Operations.UploadImage.Input.Headers,
-        body: Operations.UploadImage.Input.Body
-    ) async throws -> Operations.UploadImage.Output {
-        try await uploadImage(Operations.UploadImage.Input(
-            headers: headers,
-            body: body
-        ))
-    }
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/get(listImages)`.
-    public func listImages(
-        path: Operations.ListImages.Input.Path,
-        headers: Operations.ListImages.Input.Headers = .init()
-    ) async throws -> Operations.ListImages.Output {
-        try await listImages(Operations.ListImages.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/post(generateImage)`.
-    public func generateImage(
-        path: Operations.GenerateImage.Input.Path,
-        headers: Operations.GenerateImage.Input.Headers = .init(),
-        body: Operations.GenerateImage.Input.Body
-    ) async throws -> Operations.GenerateImage.Output {
-        try await generateImage(Operations.GenerateImage.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/get(imageStatus)`.
-    public func imageStatus(
-        path: Operations.ImageStatus.Input.Path,
-        headers: Operations.ImageStatus.Input.Headers = .init()
-    ) async throws -> Operations.ImageStatus.Output {
-        try await imageStatus(Operations.ImageStatus.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// - Remark: HTTP `GET /v1/members/{memberId}/images/{generationId}/content`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/get(imageContent)`.
-    public func imageContent(
-        path: Operations.ImageContent.Input.Path,
-        headers: Operations.ImageContent.Input.Headers = .init()
-    ) async throws -> Operations.ImageContent.Output {
-        try await imageContent(Operations.ImageContent.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// - Remark: HTTP `DELETE /v1/members/{memberId}/images/{generationId}/content`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/content/delete(deleteImage)`.
-    public func deleteImage(
-        path: Operations.DeleteImage.Input.Path,
-        headers: Operations.DeleteImage.Input.Headers = .init()
-    ) async throws -> Operations.DeleteImage.Output {
-        try await deleteImage(Operations.DeleteImage.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// - Remark: HTTP `POST /v1/members/{memberId}/images/{generationId}/cancel`.
-    /// - Remark: Generated from `#/paths//v1/members/{memberId}/images/{generationId}/cancel/post(cancelImage)`.
-    public func cancelImage(
-        path: Operations.CancelImage.Input.Path,
-        headers: Operations.CancelImage.Input.Headers = .init(),
-        body: Operations.CancelImage.Input.Body
-    ) async throws -> Operations.CancelImage.Output {
-        try await cancelImage(Operations.CancelImage.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
     /// - Remark: HTTP `POST /v1/members/{memberId}/jobs`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/jobs/post(createJob)`.
     public func createJob(

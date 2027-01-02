@@ -14,8 +14,6 @@ struct NativeTransport: ClientTransport {
         "jobCommandStatus": 200, "jobHistory": 200, "jobArtifact": 200,
         "pairDevice": 201, "createPairing": 201, "listDevices": 200,
         "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
-        "listImageModels": 200, "uploadImage": 201, "generateImage": 202,
-        "listImages": 200, "cancelImage": 200, "deleteImage": 200, "imageStatus": 200, "imageContent": 200,
         "sendHostedTurn": 202, "hostedTurn": 200,
         "listModels": 200, "createMember": 201, "listMembers": 200,
         "notificationInbox": 200, "markNotificationsRead": 200,
@@ -33,16 +31,12 @@ struct NativeTransport: ClientTransport {
         let requestData: Data?
         if let body {
             let encoded: Data
-            do { encoded = try await Data(collecting: body, upTo: operationID == "uploadImage" ? 8 * 1024 * 1024 : 1_048_576) }
+            do { encoded = try await Data(collecting: body, upTo: 1_048_576) }
             catch {
                 if Task.isCancelled { throw CancellationError() }
                 throw CrewFailure.invalidInput
             }
-            let canonical: Data
-            if operationID == "uploadImage" {
-                guard !encoded.isEmpty, ["image/png", "image/jpeg"].contains(request.headerFields[.contentType] ?? "") else { throw CrewFailure.invalidInput }
-                canonical = encoded
-            } else { canonical = try CanonicalCommandJSON.normalize(encoded) }
+            let canonical = try CanonicalCommandJSON.normalize(encoded)
             if let exactRequestBody {
                 guard canonical == exactRequestBody else { throw CrewFailure.conflict }
             }
@@ -73,21 +67,6 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.unauthenticated
         }
         guard response.status.code == success else {
-            if operationID == "generateImage" || operationID == "uploadImage" {
-                guard let responseBody,
-                      let bytes = try? await Data(collecting: responseBody, upTo: 4096),
-                      let fields = try? JSONDecoder().decode([String: String].self, from: bytes),
-                      let code = fields["error"] else { throw CrewFailure.unknownOutcome }
-                switch (response.status.code, code) {
-                case (429, "capacity"): throw CrewFailure.capacity
-                case (409, "selected_model_unavailable"), (400, "invalid_input"), (400, "invalid_settings"),
-                     (413, "inputs_too_large"), (413, "request_too_large"), (400, "invalid_image"),
-                     (415, "unsupported_media"): throw CrewFailure.invalidInput
-                case (404, "not_found"): throw CrewFailure.notFound
-                case (410, "expired"): throw CrewFailure.cursorExpired
-                default: throw CrewFailure.unknownOutcome
-                }
-            }
             switch response.status.code {
             case 400, 405, 413: throw CrewFailure.invalidInput
             case 404: throw CrewFailure.notFound
@@ -98,8 +77,7 @@ struct NativeTransport: ClientTransport {
             }
         }
         if let authorization { try await session.validateBinding(authorization) }
-        let expectedType = operationID == "imageContent" ? "image/png" : "application/json"
-        guard response.headerFields[.contentType]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == expectedType,
+        guard response.headerFields[.contentType]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/json",
               let responseBody else { throw CrewFailure.invalidResponse }
         let limit = operationID == "jobHistory" ? 40 * 1024 * 1024 : 8 * 1024 * 1024
         if let advertised = response.headerFields[.contentLength] {
@@ -114,10 +92,7 @@ struct NativeTransport: ClientTransport {
         }
         try Task.checkCancellation()
         if let authorization { try await session.validateBinding(authorization) }
-        if operationID == "imageContent" {
-            guard data.starts(with: [137,80,78,71,13,10,26,10]),
-                  response.headerFields[.contentLength].map({ Int($0) == data.count }) ?? true else { throw CrewFailure.invalidResponse }
-        } else { try NativeWire.validateResponse(data, operationID: operationID) }
+        try NativeWire.validateResponse(data, operationID: operationID)
         // Codable cannot distinguish omitted from explicit null in required nullable fields.
         if operationID == "job" {
             let segments = path.split(separator: "?")[0].split(separator: "/")

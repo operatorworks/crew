@@ -28,13 +28,8 @@ struct CrewAgentForm: View {
                     ForEach(workspace.registeredProfiles, id: \.self) { entry in
                         Text(verbatim: entry.engine.rawValue + " · " + entry.profile).tag(entry.engine.rawValue + ":" + entry.profile)
                     }
-                    ForEach(workspace.imageModels, id: \.profile) { model in
-                        Text(verbatim: model.state == .ready ? model.label : model.label + " · " + (model.reason ?? model.state.rawValue))
-                            .tag(model.profile)
-                    }
                 }
                 if workspace.registeredProfiles.isEmpty && workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
-                if workspace.imageModels.isEmpty { Text("No image source available.") }
                 if supportsInstructions { Section("Instructions") {
                     TextEditor(text: $instructions).frame(minHeight: 150).autocorrectionDisabled().accessibilityIdentifier("agent-instructions")
                     Text("Saved with the agent. Each job keeps the instructions it started with.").font(.caption).foregroundStyle(.secondary)
@@ -50,13 +45,12 @@ struct CrewAgentForm: View {
                         let result = await workspace.createAgent(name: name, instructions: supportsInstructions ? instructions : "", profile: registered?.profile ?? profile, registeredEngine: registered?.engine.rawValue)
                         if result != .invalid { dismiss() }
                     } }
-                        .disabled(workspace.busy || name.isEmpty || (registered == nil && !workspace.models.contains { $0.profileId == profile && $0.readiness == .ready } && !workspace.imageModels.contains { $0.profile == profile && $0.state == .ready })).accessibilityIdentifier("confirm-create-agent")
+                        .disabled(workspace.busy || name.isEmpty || (registered == nil && !workspace.models.contains { $0.profileId == profile && $0.readiness == .ready })).accessibilityIdentifier("confirm-create-agent")
                 }
             }
             .task {
                 if let model = workspace.models.first(where: { $0.readiness == .ready }) { profile = model.profileId }
                 else if let entry = workspace.registeredProfiles.first { profile = entry.engine.rawValue + ":" + entry.profile }
-                else { profile = workspace.imageModels.first(where: { $0.state == .ready })?.profile ?? "" }
             }
         }.frame(idealWidth: 520, idealHeight: 600)
     }

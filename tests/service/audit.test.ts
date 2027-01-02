@@ -1492,7 +1492,37 @@ test("migration 153 removes legacy image and code payloads and preserves paired 
   await pool.query(`INSERT INTO birbcrew_ts.model_readiness(profile_id,descriptor) VALUES
     ('hosted','{"provider":"opencode-go"}'),('local','{"provider":"spark-local"}')`);
   const before=(await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows;
+  await migrateThrough(store,153);
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('fixture',true,'{}',true)");
+  const {rows:[model]} = await pool.query(`INSERT INTO birbcrew_ts.image_models
+    (source_id,backend_id,model_id,label,state,actions,revision) VALUES('fixture','backend','model','Fixture','ready','{}','1') RETURNING profile`);
+  const request = randomUUID();
+  const {rows:[retired]} = await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+    VALUES('fixture',$1,'image',$2) RETURNING member_id`,[request,model.profile]);
+  await pool.query("INSERT INTO birbcrew_ts.agent_metadata VALUES('fixture',$1,'Gallery')",[retired.member_id]);
+  await pool.query("INSERT INTO birbcrew_ts.agent_creation_receipts VALUES('fixture',$1,$2,repeat('a',64))",[request,retired.member_id]);
+  await pool.query(`INSERT INTO birbcrew_ts.audit_events(owner_id,actor_kind,actor_id,initiator_kind,initiator_id,event_type,member_id,payload)
+    SELECT owner_id,actor_kind,actor_id,initiator_kind,initiator_id,event_type,$1,$2 FROM birbcrew_ts.audit_events
+    WHERE member_id=$3 AND event_type='member.spawned'`,[retired.member_id,{spawnRequestId:request,engine:"image",profile:model.profile},member.memberId]);
+  await pool.query("INSERT INTO birbcrew_ts.image_inputs(owner_id,upload_key,id,media) VALUES('fixture',$1,$1,'image/png')",[request]);
+  await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,
+    model_id,revision,action,settings,state) VALUES('fixture',$1,$2,'digest','fixture','backend','model','1','generate','{}','waiting')`,[retired.member_id,request]);
+  await pool.query("INSERT INTO birbcrew_ts.image_pins VALUES('fixture',$1,0,$1)",[request]);
+  await pool.query("CREATE TABLE unexpected(member_id uuid REFERENCES birbcrew_ts.members ON DELETE CASCADE)");
+  await pool.query("INSERT INTO unexpected VALUES($1)",[retired.member_id]);
+  await assert.rejects(store.migrate(), /Unexpected image member reference/);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.image_pins")).rowCount,1);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.audit_events WHERE member_id=$1",[retired.member_id])).rowCount,1);
+  await pool.query("DROP TABLE unexpected");
+  const snapshot = async () => Promise.all(["members","agent_creation_receipts","agent_metadata","devices","conversations"].map(async table =>
+    (await pool.query(`SELECT to_jsonb(t) AS row FROM birbcrew_ts.${table} t WHERE (to_jsonb(t)->>'member_id') IS DISTINCT FROM $1 ORDER BY 1`,[retired.member_id])).rows));
+  const survivors = await snapshot();
   await store.migrate();
+  await store.migrate();
+  assert.deepEqual(await snapshot(),survivors);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.members WHERE member_id=$1",[retired.member_id])).rowCount,0);
+  await assert.rejects(pool.query("DELETE FROM birbcrew_ts.members WHERE false"));
+  await assert.rejects(pool.query("DELETE FROM birbcrew_ts.audit_events WHERE member_id=$1",[member.memberId]));
   assert.deepEqual(await store.getConversation({ownerId:conversation.ownerId,conversationId:conversation.conversationId}),conversation);
   assert.deepEqual((await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows,before);
   assert.deepEqual((await pool.query("SELECT profile_id FROM birbcrew_ts.model_readiness")).rows,[{profile_id:"hosted"}]);

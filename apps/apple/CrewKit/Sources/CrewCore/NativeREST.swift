@@ -62,56 +62,6 @@ public actor NativeREST {
         guard receipt.conversationId == conversation, receipt.requestId == request else { throw CrewFailure.invalidResponse }
         return receipt
     }
-    public func imageModels() async throws -> [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] {
-        try await perform { client in
-            let models = try await client.listImageModels(.init()).ok.body.json.models
-            guard Set(models.map(\.profile)).count == models.count else { throw CrewFailure.invalidResponse }
-            return models
-        }
-    }
-    public func imageGenerations(member: String) async throws -> [Components.Schemas.GenerateImageResponse] {
-        try await perform { client in
-            let items = try await client.listImages(path: .init(memberId: member)).ok.body.json.generations
-            guard items.count <= 256, items.allSatisfy({ $0.memberId == member }) else { throw CrewFailure.invalidResponse }
-            return items
-        }
-    }
-    public func uploadImage(_ data: Data, key: String) async throws -> Components.Schemas.UploadImageResponse {
-        try await perform(mutation: true) { client in
-            let body: Operations.UploadImage.Input.Body = data.starts(with: [137,80,78,71]) ? .png(HTTPBody(data)) : .jpeg(HTTPBody(data))
-            return try await client.uploadImage(headers: .init(idempotencyKey: key), body: body).created.body.json
-        }
-    }
-    public func generateImage(member: String, _ body: Components.Schemas.GenerateImageBody) async throws -> Components.Schemas.GenerateImageResponse {
-        try await perform(mutation: true) { client in
-            let result = try await client.generateImage(path: .init(memberId: member), body: .json(body)).accepted.body.json
-            guard result.memberId == member, result.id == body.id else { throw CrewFailure.invalidResponse }
-            return result
-        }
-    }
-    public func imageContent(_ result: Components.Schemas.GenerateImageResponse) async throws -> Data {
-        let id = try ContractValidation.identifier(result.id)
-        guard result.status == .succeeded, (1...4096).contains(result.settings.width), (1...4096).contains(result.settings.height) else { throw CrewFailure.invalidResponse }
-        return try await perform { client in
-            let body = try await client.imageContent(path: .init(memberId: result.memberId, generationId: id)).ok.body.png
-            let png = try await Data(collecting: body, upTo: 8 * 1024 * 1024)
-            func dimension(_ offset: Int) -> Int { png[offset..<offset+4].reduce(0) { $0 * 256 + Int($1) } }
-            guard png.count >= 33, png.count == result.bytes, png[12..<16] == Data("IHDR".utf8),
-                  dimension(16) == result.settings.width, dimension(20) == result.settings.height,
-                  try CommandDigest.sha256(png) == result.digest else { throw CrewFailure.invalidResponse }
-            return png
-        }
-    }
-    public func cancelImage(member: String, id: String) async throws {
-        _ = try await perform(mutation: true) { client in
-            try await client.cancelImage(path: .init(memberId: member, generationId: id), body: .json(.init())).ok.body.json
-        }
-    }
-    public func deleteImage(member: String, id: String) async throws {
-        _ = try await perform(mutation: true) { client in
-            try await client.deleteImage(path: .init(memberId: member, generationId: id)).ok.body.json
-        }
-    }
     public func devices() async throws -> [Components.Schemas.Device] {
         try await perform { client in
             let values = try await client.listDevices(.init()).ok.body.json.devices

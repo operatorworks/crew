@@ -16,7 +16,7 @@
   "scripts": {
     "build": "npm run build:client && scripts/build-native && npm run typecheck",
     "typecheck": "node scripts/check-deskhand-boundary-imports.mjs && tsc --noEmit",
-    "check": "npm run build:client && npm run typecheck && npm run check:openapi && npm run test:deskhand && npm run test:client && node --test tests/service/spark-opt-in.test.ts",
+    "check": "npm run build:client && npm run typecheck && npm run check:openapi && npm run test:deskhand && npm run test:client",
     "test": "node --test tests/fixtures/engines/artifacts.test.ts tests/fixtures/engines/consumer.test.mjs tests/fixtures/engines/codex/qualification.test.ts tests/fixtures/engines/pi/confinement.test.ts tests/fixtures/engines/claude/confinement.test.ts tests/service/temporal-config.test.ts tests/service/gateway-auth.test.ts tests/service/live-go-policy.test.ts tests/service/live-go-skip.test.ts",
     "gateway": "node src/service/gateway.ts",
     "members": "node src/service/cli.ts",
@@ -37,7 +37,6 @@
     "test:jobs:history": "node --test tests/proof/job-history.mts",
     "test:jobs:followup": "node --test tests/proof/job-followup.mts",
     "test:backup:restore": "node --test tests/proof/backup-restore.mts",
-    "test:images": "python3 -BS -m unittest discover -s image-daemon && scripts/test-native-foundations tests/service/member-images.test.ts",
     "test:api": "node --test tests/service/integration-api.test.ts tests/service/decision-receipts.test.ts",
     "test:observers": "node --test tests/service/observer-fanout.test.ts",
     "test:audit": "node --test tests/service/audit.test.ts",
@@ -86,9 +85,7 @@
     "test:runtime:publication-cold": "node tests/proof/candidate-allocator-local.mts --publication-cold",
     "test:runtime:broker-state": "node tests/proof/broker-state-local.mts",
     "test:runtime:broker-scope": "node tests/proof/broker-scope-local.mts",
-    "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts",
-    "test:spark-live": "node spark/live/entry.mjs",
-    "image-dispatcher": "node src/service/image-dispatcher.ts"
+    "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",
@@ -123,7 +120,6 @@
     "@temporalio/workflow": "1.25.0",
     "pg": "8.23.1",
     "rxjs": "7.8.1",
-    "sharp": "0.35.6",
     "yaml": "2.9.0",
     "zod": "4.4.3"
   },

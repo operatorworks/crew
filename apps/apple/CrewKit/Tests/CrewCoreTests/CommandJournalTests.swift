@@ -133,3 +133,42 @@ private func writeDispatched(_ directory: URL, fixture: NativeFixtures) async th
     }
     #expect(await reopened.reconciliationCandidates().count == 3)
 }
+
+@Test func mixedLegacyCreatesAreRetiredBeforeDecodingMemberReceipts() async throws {
+    let fixture = try NativeFixtures.load(), folder = try directory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hostedID = UUID().uuidString.lowercased()
+    func open() throws -> CommandJournal {
+        try CommandJournal(directory: folder, endpoint: CrewEndpoint("https://crew.example"),
+                           deviceID: fixture.id("device"), digest: { _ in String(repeating: "a", count: 64) })
+    }
+    func persist() async throws -> Data {
+        let store = try open()
+        _ = try await store.prepareMember(requestID: hostedID, displayName: "Writer", profile: "hosted.v1", engine: .claude, instructions: nil)
+        _ = try await store.beginExplicitDispatch(commandID: hostedID)
+        try await store.acknowledge(.agent(.init(displayName: "Writer", memberId: try fixture.id("member"), engine: .claude, profile: "hosted.v1")), commandID: hostedID)
+        let command = try CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: Data(fixture.command("message").bodyCanonical.utf8))
+        _ = try await store.prepare(command, jobID: fixture.id("job"))
+        return try await store.beginExplicitDispatch(commandID: command.commandId).exactBody
+    }
+    let replayBody = try await persist(), file = folder.appendingPathComponent("commands.json")
+    var raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let retained = try #require(raw["entries"] as? [[String: Any]])
+    var acknowledged = retained[0]
+    var member = try #require(acknowledged["member"] as? [String: Any])
+    member["engine"] = "image"
+    acknowledged["member"] = member
+    acknowledged["exactBody"] = Data(#"{"engine":"image"}"#.utf8).base64EncodedString()
+    var pending = acknowledged
+    pending["phase"] = "dispatchedUnknown"
+    pending.removeValue(forKey: "member")
+    raw["entries"] = [pending, retained[0], acknowledged, retained[1]]
+    try JSONSerialization.data(withJSONObject: raw).write(to: file, options: .atomic)
+    let commandID = try fixture.id("command")
+    let reopened = try open()
+    #expect(await reopened.allEntries().map(\.commandID) == [hostedID, commandID])
+    #expect(await reopened.allEntries().first?.member?.profile == "hosted.v1")
+    #expect(await reopened.reconciliationCandidates().map(\.exactBody) == [replayBody])
+    let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    #expect(NSDictionary(dictionary: ["entries": retained]).isEqual(to: ["entries": try #require(saved["entries"])]))
+}

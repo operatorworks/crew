@@ -16,7 +16,6 @@ import { JobNotifications } from "./job-notifications.ts";
 import { Pool } from "pg";
 import { MemberStore } from "./store.ts";
 
-import {uploadImage,imageRoute,content} from "./member-images.ts";
 
 const empty = z.strictObject({});
 async function readBody(request: IncomingMessage): Promise<unknown> {
@@ -62,15 +61,6 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
     const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
-    if((path.startsWith("/v1/image-") || path.includes("/images")) && raw!==path)throw new NativeApiError(404,"not_found");
-    if(path==="/v1/image-inputs" && request.method==="POST")return json(response,201,await uploadImage(request,auth));
-    const imageContent=/^\/v1\/members\/([0-9a-f-]{36})\/images\/([0-9a-f-]{36})\/content$/.exec(path);
-    if(imageContent && request.method==="GET"){
-      const png=await auth.withinSnapshot(request.headers.authorization,(db,actor)=>content(db,actor.ownerId,imageContent[1],imageContent[2]));
-      response.setTimeout(10000,()=>response.destroy());
-      response.writeHead(200,{"Content-Type":"image/png","Content-Length":png.length,"Cache-Control":"private, no-store"});
-      response.end(png);return;
-    }
     const input = request.method === "POST" || request.method === "PUT" ? await readBody(request) : undefined;
     const turn = /^\/v1\/members\/([0-9a-f-]{36})\/conversations\/([0-9a-f-]{36})\/requests\/([0-9a-f-]{36})$/.exec(path);
     if (turn && (request.method === "GET" || request.method === "PUT")) {
@@ -113,7 +103,6 @@ export function createDeviceGateway(store: MemberStore, hosted?: MemberClient) {
     }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
-      const image=await imageRoute(db,actor.ownerId,request.method,path,input);if(image)return image;
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
       if(path==="/v1/notifications" && request.method==="GET")return {status:200,body:await new JobNotifications().inbox(db,actor,nativeQuery(url,["before","limit"]))};
       if(path==="/v1/members" && request.method==="GET")return {status:200,body:await agents.list(db,actor,nativeQuery(url,["limit","after"]))};
