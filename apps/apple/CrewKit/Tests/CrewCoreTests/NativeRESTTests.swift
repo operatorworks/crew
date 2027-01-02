@@ -583,3 +583,19 @@ private actor StorageGate {
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request, text: "hello").reply == "done")
     #expect(try await rest.hostedTurn(member: member, conversation: conversation, request: request).status == .completed)
 }
+
+@MainActor @Test func privateDraftsSurviveReconnectOnlyForTheSameServer() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let image = folder.appendingPathComponent("image-old.json"), turn = folder.appendingPathComponent("turn-old.json")
+    try Data().write(to: image)
+    try Data().write(to: turn)
+    let workspace = CrewWorkspace(vault: TestVault(), directory: folder)
+    #expect(!FileManager.default.fileExists(atPath: image.path))
+    #expect(FileManager.default.fileExists(atPath: turn.path))
+    await workspace.connect("https://crew.example")
+    #expect(FileManager.default.fileExists(atPath: turn.path))
+    await workspace.connect("https://crew.example:8443")
+    #expect(!FileManager.default.fileExists(atPath: turn.path))
+}

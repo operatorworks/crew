@@ -1493,6 +1493,23 @@ test("migration 153 removes legacy image and code payloads and preserves paired 
     ('hosted','{"provider":"opencode-go"}'),('local','{"provider":"spark-local"}')`);
   const before=(await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows;
   await migrateThrough(store,153);
+  assert.deepEqual(await store.getConversation({ownerId:conversation.ownerId,conversationId:conversation.conversationId}),conversation);
+  assert.deepEqual((await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows,before);
+  assert.deepEqual((await pool.query("SELECT profile_id FROM birbcrew_ts.model_readiness")).rows,[{profile_id:"hosted"}]);
+  assert.equal((await pool.query("SELECT device_id FROM birbcrew_ts.device_pairings WHERE device_id=$1",[device])).rowCount,1);
+  assert.equal((await pool.query("SELECT FROM pg_tables WHERE schemaname='birbcrew_ts' AND tablename LIKE 'spark_%'")).rowCount,0);
+});
+
+test("migration 154 purges only image members, rejects unexpected dependents and restores deletion guards",async t=>{
+  const pool=await databaseAt(t,153),store=new MemberStore(pool);
+  const member=await store.spawn({ownerId:"fixture",requestId:randomUUID(),engine:"pi",profile:"coding"});
+  const conversation=await store.openConversation({ownerId:"fixture",memberId:member.memberId,conversationId:randomUUID()});
+  const device=randomUUID();
+  await pool.query(`INSERT INTO birbcrew_ts.devices(device_id,owner_id,bearer_digest,name,platform)
+    VALUES($1,'fixture',decode(repeat('aa',32),'hex'),'Fixture','ios')`,[device]);
+  await pool.query(`INSERT INTO birbcrew_ts.device_pairings(invitation_digest,owner_id,expires_at,consumed_at,device_id,redemption_digest,redemption_receipt)
+    VALUES(decode(repeat('bb',32),'hex'),'fixture',now(),now(),$1,repeat('c',64),'{}')`,[device]);
+  const before=(await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows;
   await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('fixture',true,'{}',true)");
   const {rows:[model]} = await pool.query(`INSERT INTO birbcrew_ts.image_models
     (source_id,backend_id,model_id,label,state,actions,revision) VALUES('fixture','backend','model','Fixture','ready','{}','1') RETURNING profile`);
@@ -1525,7 +1542,4 @@ test("migration 153 removes legacy image and code payloads and preserves paired 
   await assert.rejects(pool.query("DELETE FROM birbcrew_ts.audit_events WHERE member_id=$1",[member.memberId]));
   assert.deepEqual(await store.getConversation({ownerId:conversation.ownerId,conversationId:conversation.conversationId}),conversation);
   assert.deepEqual((await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows,before);
-  assert.deepEqual((await pool.query("SELECT profile_id FROM birbcrew_ts.model_readiness")).rows,[{profile_id:"hosted"}]);
-  assert.equal((await pool.query("SELECT device_id FROM birbcrew_ts.device_pairings WHERE device_id=$1",[device])).rowCount,1);
-  assert.equal((await pool.query("SELECT FROM pg_tables WHERE schemaname='birbcrew_ts' AND tablename LIKE 'spark_%'")).rowCount,0);
 });
